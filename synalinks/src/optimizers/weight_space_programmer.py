@@ -4,19 +4,28 @@ import asyncio
 import functools
 import json
 import time
+import warnings
 from dataclasses import dataclass
 from dataclasses import field
+from typing import Literal
 
 import numpy as np
 
 from synalinks.src.api_export import synalinks_export
+from synalinks.src.backend import DataModel
+from synalinks.src.backend import Field
 from synalinks.src.backend import JsonDataModel
 from synalinks.src.backend.common.json_schema_utils import contains_schema
 from synalinks.src.modules import language_models
+from synalinks.src.modules.agents.rlm_agent import RecursiveLanguageModelAgent
+from synalinks.src.modules.agents.rlm_agent import get_default_instructions
+from synalinks.src.modules.core.tool import Tool
 from synalinks.src.modules.decision_models.decision_model import _resolve_ref
 from synalinks.src.modules.neural import keras_adapter
 from synalinks.src.modules.neural.neural_network import KerasNetwork
+from synalinks.src.modules.neural.neural_network import WeightRecord
 from synalinks.src.optimizers.optimizer import Optimizer
+from synalinks.src.sandboxes.mirage_sandbox import MirageSandbox
 from synalinks.src.saving import serialization_lib
 from synalinks.src.utils import tracking
 
@@ -32,6 +41,120 @@ COUNTERS = (
     "rejected_candidates",
     "failed_proposals",
 )
+
+# The Python name of each JSON schema type a field may have.
+_TYPES = {"integer": "int", "number": "float", "boolean": "bool", "string": "str"}
+
+
+class FieldSpec(DataModel):
+    """An input field of the network, one input unit."""
+
+    name: str
+    type: Literal["int", "float", "bool"]
+
+
+class OutputSpec(DataModel):
+    """An output field of the network."""
+
+    name: str
+    type: str
+    allowed_values: list | None = None
+
+
+class AgentInputs(DataModel):
+    """What the agent knows at the start of a proposal. No data rows, no labels."""
+
+    description: str
+    architecture: str
+    weights: list[WeightRecord]
+    max_params: int
+    input_fields: list[FieldSpec]
+    output_fields: list[OutputSpec]
+    parent_reward: float
+    max_evaluations: int
+
+
+class AgentOutput(DataModel):
+    """The candidate the agent chose."""
+
+    candidate_id: str = Field(
+        description="The id of the candidate to keep, as `propose` returned it, "
+        'or "parent".'
+    )
+
+
+# The layers the Keras adapter accepts, in its table order.
+_LAYERS = [
+    f"`{name}`"
+    for name, entry in keras_adapter.ALLOWED_LAYERS.items()
+    if entry["module"] == "keras.layers"
+]
+
+# The instructions the agent gets after the RLM's own. Frozen: the experiment's
+# README quotes them.
+WSP_INSTRUCTIONS = """
+Your task: write the weights of a small neural network so that the program
+that holds it earns the highest reward. Read the network, decide what each
+unit should compute, and set the weights yourself.
+
+`inputs` holds:
+- `description`: what the network is for.
+- `architecture`: the Keras config of the network, as a JSON string.
+- `weights`: one record per weight array, `{"path", "shape", "values"}`, with
+  the values flattened in row-major order. A Dense kernel has the shape
+  `[inputs, units]`.
+- `max_params`: the most parameters the network may have.
+- `input_fields`: the input fields, in the order of the input units.
+- `output_fields`: the output fields, in the order of the output units. With
+  one field that has `allowed_values`, output unit i stands for
+  `allowed_values[i]` and the largest output wins. Otherwise each field is one
+  output unit, read as its value.
+- `parent_reward`: the mean reward of the current network on the training
+  batch.
+- `max_evaluations`: how many times you may call `evaluate` in this proposal.
+You never see the training data or its labels.
+
+Sandbox functions. Their arguments and results are JSON only: turn NumPy
+arrays into lists with `.tolist()`, and the config into a string with
+`json.dumps`.
+- `propose(architecture, weights)` checks a whole network, both arguments
+  required, and stores it. It returns `{"candidate_id": "c1"}` (then "c2", and
+  so on; the same network proposed twice gets a new id) or `{"error": ...}`
+  naming the problem. It is free, but every rejected network is counted. At
+  most 64 candidates per proposal. The network must be a `Sequential` or
+  `Functional` model with at most `inputs["max_params"]` parameters, built
+  only from these layers: {layers}.
+- `evaluate(candidate_id)` runs the program on the training batch with that
+  candidate and returns `{"reward": ...}`, the mean of the per-sample rewards.
+  When the output is one field with allowed values, it also returns
+  `reward_by_class`: the mean reward per target, keyed by the whole target
+  written as JSON, for example the key '{"label": "low"}'. Each call that runs
+  the program costs one evaluation, even if the program fails; an unknown id
+  costs nothing. The current network is the candidate "parent": you can
+  evaluate it without proposing it.
+- Once `max_evaluations` evaluations are spent, `evaluate` returns
+  `{"error": "evaluation budget exhausted"}` and runs nothing. It does not
+  tell you how many remain: count them yourself. With `max_evaluations` 0,
+  every call returns that error.
+- `submit(result={"candidate_id": ...})` ends the proposal and keeps that
+  candidate; "parent" keeps the current network. If you run out of turns
+  without `submit`, you are asked for a candidate id once more; an unknown id
+  keeps the best evaluated candidate, else the last valid one.
+
+The sandbox keeps its variables between the snippets of this proposal, and
+starts empty in the next proposal. Keep the weights as NumPy arrays and the
+config as a dict, and send them to `propose` when they are ready. You may run
+the network yourself in NumPy on inputs you choose, for example a grid over
+the input space, to see what it computes.
+
+Do not train the network: no gradient descent, and no iterative or
+least-squares fitting, not even on data you make up. Write the weights by
+reasoning about what each unit computes.
+
+To add capacity without losing what the network already computes, widen a
+hidden layer by copying a unit and splitting its outgoing weights between the
+copies (Net2Net).
+""".strip().replace("{layers}", ", ".join(_LAYERS[:-1]) + " and " + _LAYERS[-1])
 
 
 @dataclass
@@ -76,6 +199,13 @@ def _content(variable):
     return {key: variable.get(key) for key in CONTENT_KEYS}
 
 
+def _fields(schema):
+    """`(name, type, allowed values)` of each field of a schema, in schema order."""
+    for name, node in schema["properties"].items():
+        node = _resolve_ref(schema, node)
+        yield name, _TYPES[node.get("type", "string")], node.get("enum")
+
+
 def _is_count(value):
     return isinstance(value, int) and value >= 0
 
@@ -90,7 +220,9 @@ class WeightSpaceProgrammer(Optimizer):
     proposes through `_propose` and scores through `_evaluate`. The optimizer
     validates every candidate, spends a budget of `max_evaluations` program runs
     on the training batch only, restores the variable after every run, and assigns
-    the chosen candidate. The base `_search` is left to a subclass.
+    the chosen candidate. `_search` runs a `RecursiveLanguageModelAgent` that
+    calls `propose`, `evaluate` and `submit` from a new sandbox; it sees the
+    network and its fields, never a data row or a label.
 
     Args:
         language_model (LanguageModel | str): The language model of the search.
@@ -134,6 +266,7 @@ class WeightSpaceProgrammer(Optimizer):
         self.timeout = timeout
         self._owners = {}
         self._proposal = None
+        self._agent = None
         self._reset_run_state()
 
     def _reset_run_state(self):
@@ -257,12 +390,89 @@ class WeightSpaceProgrammer(Optimizer):
     async def _search(self, state):
         """Choose a candidate id of `state.candidates`, or `None`.
 
-        The only method that calls the language model: it proposes candidates
-        through `_propose`, scores them through `_evaluate`, and returns the id of
-        the one to assign.
+        The only method that calls the language model: an agent proposes
+        candidates through `_propose`, scores them through `_evaluate`, and returns
+        the id of the one to assign. Each proposal runs in a new sandbox.
         """
-        raise NotImplementedError(
-            "`WeightSpaceProgrammer._search` has no agent yet: override it."
+        if self._agent is None:
+            self._build_agent()
+        language_model = self._agent.language_model
+        calls = language_model.cumulated_calls
+        sandbox = MirageSandbox(timeout=self.timeout)
+        sandbox.envs["KERAS_BACKEND"] = "numpy"
+        try:
+            output = await self._agent(
+                self._agent_inputs(state), sandbox=sandbox, training=False
+            )
+        except Exception as e:
+            warnings.warn(f"The agent failed, falling back: {type(e).__name__}: {e}")
+            self.last_trajectory = None
+            return None
+        finally:
+            await sandbox.aclose()
+            self.agent_turns += language_model.cumulated_calls - calls
+        self.last_trajectory = output.get("messages")
+        self.code_executions += sum(
+            call["function"]["name"] == "run_python_code"
+            for message in self.last_trajectory
+            for call in message.get("tool_calls") or []
+        )
+        return output.get("candidate_id")
+
+    @tracking.no_automatic_dependency_tracking
+    def _build_agent(self):
+        language_model = language_models.get(self.language_model)
+        if language_model is None:
+            raise ValueError(
+                "The WeightSpaceProgrammer needs a language model: pass "
+                "`language_model`, or set a default one."
+            )
+
+        async def propose(architecture: str, weights: list[dict]) -> dict:
+            """Validate a candidate network and store it. Free.
+
+            Args:
+                architecture (str): The Keras config of the network, as a JSON
+                    string.
+                weights (list[dict]): One `{"path", "shape", "values"}` record per
+                    weight array, with the values flattened in row-major order.
+            """
+            return await self._propose(architecture, weights)
+
+        async def evaluate(candidate_id: str) -> dict:
+            """Score a candidate on the training batch. Costs one evaluation.
+
+            Args:
+                candidate_id (str): An id that `propose` returned, or "parent".
+            """
+            return await self._evaluate(candidate_id)
+
+        self._agent = RecursiveLanguageModelAgent(
+            data_model=AgentOutput,
+            language_model=language_model,
+            recursive=False,
+            tools=[Tool(propose), Tool(evaluate)],
+            instructions=get_default_instructions() + "\n\n" + WSP_INSTRUCTIONS,
+            max_iterations=self.max_iterations,
+            timeout=self.timeout,
+        )
+
+    def _agent_inputs(self, state):
+        module = state.module
+        return AgentInputs(
+            description=state.variable.description,
+            **state.candidates["parent"],
+            max_params=module.max_params,
+            input_fields=[
+                FieldSpec(name=name, type=kind)
+                for name, kind, _ in _fields(module.input_schema)
+            ],
+            output_fields=[
+                OutputSpec(name=name, type=kind, allowed_values=values)
+                for name, kind, values in _fields(module.output_schema)
+            ],
+            parent_reward=state.parent_reward,
+            max_evaluations=self.max_evaluations,
         )
 
     async def propose_new_candidates(

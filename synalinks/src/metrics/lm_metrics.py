@@ -9,8 +9,10 @@ phases follows the active `op_scope` (a contextvar the trainer sets via
 
 A `DecisionModel` keeps the same counters, so these metrics count its calls
 too. The models reachable from the program are collected on `compile()`,
-including `fallback` chains and the models of the compiled reward (e.g. a
-judge's), whose calls run during the reward phase.
+including `fallback` chains, the models of the compiled reward (e.g. a
+judge's), whose calls run during the reward phase, and the `language_model`
+and `sub_language_model` of the compiled optimizer, whose calls run during the
+optimizer phase. `BudgetStopping` sees them too.
 
 Class hierarchy:
 
@@ -60,7 +62,9 @@ def _collect_language_models(program):
     A `DecisionModel` has the same interface and keeps the same counters, so it
     is collected too: every operational metric counts its calls. The models of
     the compiled reward (e.g. a judge's) are collected as well, since they run
-    during the reward phase.
+    during the reward phase. So are the `language_model` and
+    `sub_language_model` of the compiled optimizer, since they run during the
+    optimizer phase; `BudgetStopping` sees them too.
     """
     from synalinks.src.modules.decision_models import DecisionModel
     from synalinks.src.modules.language_models import LanguageModel
@@ -83,6 +87,11 @@ def _collect_language_models(program):
         _add_chain(getattr(module, "decision_model", None))
         if isinstance(module, (LanguageModel, DecisionModel)):
             _add_chain(module)
+    # `bind_program` also receives plain modules and test fakes: no `optimizer`.
+    optimizer = getattr(program, "optimizer", None)
+    if optimizer is not None:
+        _add_chain(getattr(optimizer, "language_model", None))
+        _add_chain(getattr(optimizer, "sub_language_model", None))
     return lms
 
 
