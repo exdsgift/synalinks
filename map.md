@@ -1,0 +1,55 @@
+# Map: Weight Space Programming Hackathon (Synalinks, issue #390)
+
+Label: wayfinder:map
+
+## Status
+
+Destination reached on 2026-12-06: every design decision is taken. Remaining items below are execution-phase details, decided during `/to-tickets` or after the pilot run.
+
+Spec drafted with EGM on 2026-12-06: [docs/designs/weight_space_programming.md](../../docs/designs/weight_space_programming.md) (status Reviewed). `/egm:egm-review` done on 2026-12-06: Stages 5-9 completed, Stage 7 and Stage 9 findings resolved, Stage 8 cuts applied (reports in [review/](review/)); decisions taken there are recorded as amendments in tickets 05-09. Tickets written with `/to-tickets` on 2026-12-06: implementation tickets 10-24 (see Implementation). Next: implementation in TDD, from the frontier.
+
+## Destination
+
+A complete, implementation-ready **spec + ticket plan + test strategy** for adding weight-space programming to Synalinks: the `NeuralNetwork` module, the `KerasNetwork` trainable variable, the RLM-based optimizer, their unit and functional tests, the reproducible experiment and the README. Nothing left to decide before implementation starts (then `/to-tickets` + TDD).
+
+## Notes
+
+- Domain: Synalinks framework (Keras-like, LM as optimizer, variables are JSON). Source of truth for the challenge: https://github.com/SynaLinks/synalinks/issues/390 and https://synalinks.com/en/hackathon/subject. Glossary: [CONTEXT.md](CONTEXT.md).
+- Code lives on a branch of the fork `exdsgift/synalinks` (public, Apache-2.0); pieces go upstream as PRs (integration prizes, 4 × €50).
+- Scope: the three core pieces only; extensions stay out (see Out of scope).
+- Tests on three levels: (a) unit tests with mocks in CI; (b) functional end-to-end tests with a scripted mocked LM (`@patch("litellm.acompletion")`, as in `rlm_agent_test.py`) in CI; (c) the experiment's pilot run with a real LM, outside CI, is the smoke test (Stage 8).
+- Code standard (user, standing): clean, lean, atomic code; abstractions and components used correctly (each with a clear, single responsibility and a narrow interface); every change starts by defining its scope; modular so that new implementations and fixes touch one place. Design tickets (05, 06, 07) also consult `mattpocock-skills:codebase-design` and must name each component's responsibility, interface and seams. Follow the repo's existing conventions (Keras-like Module/Variable/Optimizer patterns, colocated `*_test.py`, ruff + black 90 cols).
+- Workflow (user, standing): Elephant-Goldfish Model (Google EGM plugin, `/egm:*`). The **master session** is the Elephant: it holds the map, works HITL grilling tickets with the user, drafts the spec (`/egm:egm-draft`) and dispatches work. **Goldfish** = fresh-context subagents reviewing the spec (`/egm:egm-review`) with no access to the conversation. **Worker sessions** (own worktree, one writer per file set) take AFK research tickets now and, after `/to-tickets`, implementation tickets in TDD; the master checks each worker's diff before marking work done.
+- Skills for grilling tickets: `mattpocock-skills:grilling` + `mattpocock-skills:domain-modeling`; research tickets: `mattpocock-skills:research`.
+- Deadlines (Paris): registration + Discord by 2026-12-18 23:59; submission 2027-01-15 23:59. Judging: innovation 30, execution 25, fit 20, reproducibility 15, clarity 10.
+
+## Implementation
+
+Tickets 10-24 in [issues/](issues/), one file each, with **Lands in** (pull request, Must/Should, spec items) and **Blocked by**. The frontier is every ticket whose blockers are done; at the start, 10 and 11.
+
+- PR 1: 10. PR 2: 11, 12, 13, 14 (Should). PR 3: 15, 16, 17 (Should). PR 4 (hackathon branch only): 18, 19, 20 (HITL), 21 (Should), 22, 23 (HITL), 24.
+- Shortest path to the first real run: 11 → 13 → 15 → 16 → 19 → 20. The pilot (20) also waits for the allowlist (12), because it deserializes agent-written configs on the host and safe mode alone is rejected (spec, Alternative K).
+- Done: 10 (PR 1 merged into the fork as exdsgift/synalinks#2), 11, 12. Workers start from the branch of the tickets they depend on; the spec's amendments from ticket 11 (`to_variable`, `build_config` shapes, duplicate paths, skip guard, layer names) are in the main checkout and not yet committed, so briefs point to the spec by absolute path.
+- Definition of done for every AFK ticket: written test-first; `./shell/lint.sh` clean; `uvx black --line-length 90` and `uvx ruff format` on the touched files only; Keras and sandbox tests pass in the Linux container of the spec's Verification Plan, or in fork CI; the master session reviews the diff before the ticket's Status becomes `done`. The full `./shell/test.sh` runs before each pull request.
+
+## Decisions so far
+
+<!-- one line per resolved ticket -->
+
+- [Weight-space programming: what the papers actually did](issues/01-paper-research.md): blog-post origin, no RLM; host-counted forward-pass budget and no-fitting rule to copy; sandbox + labelled data would void the budget; experiment needs prior-free task, ablations, controls, equal-budget search baseline, sweep ≥3 seeds.
+- [Synalinks internals the three pieces must plug into](issues/02-synalinks-code-research.md): small extension surface; program load breaks on dict-valued variable fields; evaluate must restore in `finally`; RLM host tools JSON-only and fixed at construction; optimizer LM not counted in metrics; copy `PythonSynthesis`.
+- [Keras 3 facts: NumPy backend, safe mode, config and weight paths](issues/03-keras-research.md): NumPy backend needs jax+scipy; backend fixed at first import; safe mode needs our own layer allowlist; canonicalize weight paths via serialize→deserialize; pin keras>=3.16,<4.
+- [LLM, cost budget and available time](issues/04-llm-and-time-budget.md): cheap LM for dev, strong LM for final runs, likely via OpenRouter (key not yet available, mocks until then); €30 cap; ~6 h/week (≈35 h).
+- [KerasNetwork variable schema and NeuralNetwork module API](issues/05-variable-and-module-design.md): architecture as string + flat weight records; Keras as optional extra `synalinks[neural]` (amended in Stage 7; confirmed by the user on 2026-12-06 after the maintainers' answer), lazy import and lazy backend default; one module with internal output decoders; single `build_network` validator with layer allowlist; all Keras in one internal file; stub detected with clear error.
+- [RLM optimizer design: agent, tools, budget, safety](issues/06-optimizer-design.md): `WeightSpaceProgrammer`; no labelled data in sandbox; host tools propose (free) / evaluate (budgeted, per-class accuracy) / submit(id); agent call behind a `_search` seam; fallback chain; own cost counters + `lm_metrics` fix (Stage 9, D2 a); Net2Net as prompt hint.
+- [Original contributions beyond the core](issues/09-original-contributions.md): no agent-written text across proposals, `description` user-only (amends 05); patches, `probe` and history of attempts cut in Stage 8.
+- [Test strategy: unit, functional and smoke tests](issues/07-test-strategy.md): per-component unit list, scripted-LM functional `fit()` on XOR, pilot run as smoke test (Stage 8); Linux container locally + fork CI.
+- [Experiment design: task, baselines, metrics, reproducibility](issues/08-experiment-design.md): synthetic prior-free classifier, MLP <300 params, train/val/test split; one proposal per run, budgets 0/25 × 3 seeds (10 after the pilot if the cap allows); random search (`_search` subclass, Must) and JAX-backprop baselines; parameters fixed in Stage 9 (D3); cap checked before each run; pre-registered ≥10-point criterion; packaged in `examples/weight_space_programming/`.
+
+## Not yet specified
+
+- The loader fix for dict-valued variable fields, as its own small PR, if implementation hits it.
+
+## Out of scope
+
+- Extensions from the issue's "welcome directions": pure NumPy variant with `from_keras`/`to_keras`, other agent scaffolds, generalizing the optimizer to Instructions/PythonScript (OMEGA benchmark), feature-label translation adapter, networks replacing Decision/Generator/ChainOfThought. Out because the destination is the three core pieces; revisit as a fresh effort.

@@ -1,0 +1,15 @@
+# 19: LM run script with the cost-cap check
+
+**What to build:** anyone with an API key can run the LM condition for a budget and a seed. The script refuses to start when the run would take the spend over the cap, and writes the result file and the trajectory.
+
+**Lands in:** PR 4 · Must · spec item 20
+
+**Blocked by:** 16 (RLM agent search), 18 (Experiment task and random-search baseline)
+
+**Status:** ready-for-agent
+
+- [ ] Arguments as in item 20; LM settings as in item 19
+- [ ] The cap check sums the `cost` of the existing LM result files and refuses before training when that sum plus `--projected-cost` exceeds `--cap-usd`, with one runnable check on temporary result files
+- [ ] A run writes the trajectory and a result file with every field item 20 lists
+- [ ] The API key is read from the environment; without it the script stops with a clear error before training
+- [ ] No real LM is called in this ticket: the first real run is ticket 20
