@@ -6,7 +6,7 @@
 
 **Blocked by:** 10 (Count the optimizer's LMs in operational metrics), 15 (WeightSpaceProgrammer core behind the `_search` seam)
 
-**Status:** done (branch `claude/t16-rlm-agent-218a4c`, merge of `main` `293621e6`, commits `d8acb16b` and `d2e184d1`; reviewed by the master on 2026-12-07; not yet merged into `feat/neural-network`)
+**Status:** done (branch `claude/t16-rlm-agent-218a4c`, merge of `main` `293621e6`, commits `d8acb16b` and `d2e184d1`; reviewed by the master on 2026-12-07; merged into `feat/neural-network` at `a9be5528`)
 
 - [x] `scripted_agent` helper as in item 16, with `usage` on every response
 - [x] Agent inputs hold no data rows and no labels, and list the output fields with their allowed values in output-index order
