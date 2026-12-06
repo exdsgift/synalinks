@@ -1,0 +1,108 @@
+import json
+import os
+from pathlib import Path
+from unittest import mock
+
+import run_rlm
+
+from synalinks.src import testing
+from synalinks.src.optimizers.weight_space_programmer import COUNTERS
+
+# Importing the helper also applies that module's skip guard: Keras, jax and scipy come
+# with the optional `synalinks[neural]` extra.
+from synalinks.src.optimizers.weight_space_programmer_test import scripted_agent
+
+KEY = {run_rlm.API_KEY_VARIABLE: "test-key"}
+SNIPPETS = [  # propose the starting network, evaluate it, submit it
+    "c1 = propose(inputs['architecture'], inputs['weights'])['candidate_id']",
+    "print(evaluate(c1))",
+    "submit(result={'candidate_id': c1})",
+]
+COST_PER_CALL = 0.01
+
+
+class Response(dict):
+    """A scripted response that carries the cost litellm computes for a real one."""
+
+    _hidden_params = {"response_cost": COST_PER_CALL}
+
+
+class RunRlmTest(testing.TestCase):
+    def _results(self, **costs):
+        """A temporary results folder holding one result file per `name=cost`."""
+        results = Path(self.get_temp_dir())
+        for name, cost in costs.items():
+            (results / f"{name}.json").write_text(json.dumps({"cost": cost}))
+        return results
+
+    async def _refused(self, pattern, environ, results):
+        """Check that `main` stops with `pattern` and trains nothing."""
+        with (
+            mock.patch.dict(os.environ, environ, clear=True),
+            mock.patch.object(run_rlm.task, "run") as run,
+            self.assertRaisesRegex(SystemExit, pattern),
+        ):
+            await run_rlm.main(25, 0, "openrouter/test", 1.0, 3.0, results)
+        run.assert_not_called()
+
+    async def test_a_run_over_the_cap_is_refused_before_training(self):
+        results = self._results(rlm_b25_s0=1.5, rlm_b0_s0=0.6)
+
+        await self._refused("exceeds the \\$3.00 cap", KEY, results)
+
+    async def test_a_run_up_to_the_cap_is_allowed_and_trajectories_do_not_count(self):
+        results = self._results(rlm_b25_s0=1.5, rlm_b0_s0=0.5)
+        (results / "trajectories").mkdir()
+        (results / "trajectories" / "rlm_b25_s1.json").write_text("[]")
+
+        run_rlm.check_cap(results, projected_cost=1.0, cap_usd=3.0)
+
+    async def test_a_run_without_an_api_key_is_refused_before_training(self):
+        await self._refused(run_rlm.API_KEY_VARIABLE, {}, self._results())
+
+    async def test_a_result_is_never_overwritten(self):
+        results = self._results(rlm_b25_s0=0.1)
+
+        await self._refused("rlm_b25_s0.json exists", KEY, results)
+
+    async def test_a_run_whose_language_model_never_answers_writes_nothing(self):
+        results = Path(self.get_temp_dir())
+        with (
+            mock.patch.dict(os.environ, KEY),
+            mock.patch.object(run_rlm.task, "run", mock.AsyncMock(return_value=0.5)),
+            self.assertRaisesRegex(SystemExit, "No language model call succeeded"),
+        ):
+            await run_rlm.main(25, 0, "openrouter/test", 1.0, 30.0, results)
+
+        self.assertEqual(list(results.rglob("*.json")), [])
+
+    async def test_a_run_writes_its_result_and_its_trajectory(self):
+        results = Path(self.get_temp_dir())
+        responses = [Response(r) for r in scripted_agent(SNIPPETS)]
+        with (
+            mock.patch.dict(os.environ, KEY),
+            mock.patch("litellm.acompletion", side_effect=responses),
+        ):
+            await run_rlm.main(25, 3, "openrouter/test", 1.0, 30.0, results)
+
+        result = json.loads((results / "rlm_b25_s3.json").read_text())
+        self.assertEqual(
+            set(result),
+            {"budget", "seed", "test_accuracy", "evaluate_seconds", "wall_seconds"}
+            | {"prompt_tokens", "completion_tokens", "total_tokens", "cost", "model"}
+            | set(COUNTERS),
+        )
+        self.assertEqual((result["budget"], result["seed"]), (25, 3))
+        self.assertEqual(result["model"], "openrouter/test")
+        self.assertEqual(result["evaluations_used"], 1)
+        self.assertEqual(len(result["evaluate_seconds"]), 1)
+        self.assertGreater(result["prompt_tokens"], 0)
+        self.assertGreater(result["completion_tokens"], 0)
+        self.assertEqual(
+            result["total_tokens"], result["prompt_tokens"] + result["completion_tokens"]
+        )
+        self.assertAlmostEqual(result["cost"], COST_PER_CALL * len(responses))
+        trajectory = json.loads(
+            (results / "trajectories" / "rlm_b25_s3.json").read_text()
+        )
+        self.assertIn(SNIPPETS[0], json.dumps(trajectory))
