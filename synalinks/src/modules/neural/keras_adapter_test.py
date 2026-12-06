@@ -273,6 +273,28 @@ class AllowlistTest(testing.TestCase):
                 keys = set(make().get_config())
                 self.assertLessEqual(keys, keras_adapter.ALLOWED_LAYERS[name]["keys"])
 
+    def test_the_layer_modules_are_what_keras_writes(self):
+        for name, make in _DEFAULT_LAYERS.items():
+            with self.subTest(name):
+                written = serialization_lib.serialize_keras_object(make())["module"]
+                self.assertEqual(written, keras_adapter.ALLOWED_LAYERS[name]["module"])
+
+    def test_the_container_modules_are_what_keras_writes(self):
+        for architecture in (_network(4, 2)[0], _functional(4, 2)[0]):
+            config = json.loads(architecture)
+            with self.subTest(config["class_name"]):
+                allowed = keras_adapter.ALLOWED_CONTAINERS
+                self.assertEqual(config["module"], allowed[config["class_name"]])
+
+    def test_the_policy_and_initializer_modules_are_what_keras_writes(self):
+        policy = serialization_lib.serialize_keras_object(keras.DTypePolicy("float32"))
+        self.assertEqual(policy["module"], keras_adapter.ALLOWED_POLICIES["DTypePolicy"])
+        for name, module in keras_adapter.ALLOWED_INITIALIZERS.items():
+            with self.subTest(name):
+                initializer = keras.initializers.get(name)
+                written = serialization_lib.serialize_keras_object(initializer)
+                self.assertEqual(written["module"], module)
+
     def test_a_stock_sequential_passes_the_walk(self):
         architecture, records = _network(4, 2)
         count = keras_adapter._check_config(json.loads(architecture))
@@ -346,6 +368,29 @@ _REFUSED_LAYERS = [
         "activation",
     ),
     ("keras_hub_module", lambda l: l.update(module="keras_hub.layers"), "module"),
+    (
+        "keras_module_that_keras_would_import",
+        lambda l: l.update(module="keras.src.backend.torch.core"),
+        "module",
+    ),
+    ("module_of_another_kind", lambda l: l.update(module="keras"), "module"),
+    ("missing_module", lambda l: l.pop("module"), "module"),
+    ("null_module", lambda l: l.update(module=None), "module"),
+    (
+        "policy_without_a_module",
+        lambda l: l["config"]["dtype"].pop("module"),
+        "module",
+    ),
+    (
+        "initializer_without_a_module",
+        lambda l: l["config"]["kernel_initializer"].pop("module"),
+        "module",
+    ),
+    (
+        "initializer_with_the_wrong_module",
+        lambda l: l["config"]["kernel_initializer"].update(module="keras"),
+        "module",
+    ),
     (
         "registered_name_that_differs",
         lambda l: l.update(registered_name="Custom>Dense"),
@@ -601,6 +646,24 @@ class BuildNetworkTest(testing.TestCase):
             lambda config: config.update(build_config={"input_shape": [None, 7]}),
         )
         self.assert_refused_before_keras(refused, records, match="build_config")
+
+    @parameterized.named_parameters(
+        ("missing", lambda config: config.pop("module")),
+        (
+            "keras_that_keras_would_import",
+            lambda config: config.update(module="keras.src"),
+        ),
+        ("module_of_another_kind", lambda config: config.update(module="keras.layers")),
+    )
+    def test_a_sequential_with_a_wrong_module_is_refused(self, edit):
+        architecture, records = _network(4, 2)
+        refused = _edit(architecture, edit)
+        self.assert_refused_before_keras(refused, records, match="module")
+
+    def test_a_functional_with_the_module_of_a_sequential_is_refused(self):
+        architecture, records = _functional(4, 2)
+        refused = _edit(architecture, lambda config: config.update(module="keras"))
+        self.assert_refused_before_keras(refused, records, match="module")
 
     def test_a_container_policy_other_than_float32_is_refused(self):
         architecture, records = _network(4, 2)

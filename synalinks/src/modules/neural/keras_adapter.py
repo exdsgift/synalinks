@@ -20,10 +20,13 @@ _FLOAT32_MAX = float(np.finfo(np.float32).max)
 
 # The allowlists are literals, because this module does not import Keras when it loads.
 # They are pinned to Keras 3.16.0: a newer Keras that adds a name needs an entry here.
-ALLOWED_CONTAINERS = frozenset({"Functional", "Sequential"})
-ALLOWED_POLICIES = frozenset({"DTypePolicy"})
-ALLOWED_INITIALIZERS = frozenset(
-    {
+# Each maps a class name to the `module` Keras writes for it. `module` is required and
+# must equal that value: Keras imports any `keras.*` module it is given, and loads an
+# object without a `module` through its legacy path.
+ALLOWED_CONTAINERS = {"Functional": "keras.src.models.functional", "Sequential": "keras"}
+ALLOWED_POLICIES = {"DTypePolicy": "keras"}
+ALLOWED_INITIALIZERS = dict.fromkeys(
+    (
         "Constant",
         "GlorotNormal",
         "GlorotUniform",
@@ -39,7 +42,8 @@ ALLOWED_INITIALIZERS = frozenset(
         "TruncatedNormal",
         "VarianceScaling",
         "Zeros",
-    }
+    ),
+    "keras.initializers",
 )
 # The built-in activations, but `glu` (it halves the width, which the count does not
 # follow) and `threshold` (it takes two required arguments, so a name cannot run it).
@@ -252,12 +256,13 @@ def _same_width(config, width):
     return width
 
 
-# One entry per layer class. `keys` are the config keys the pinned Keras writes for it;
-# `params` and `width` give its parameter count and its output width from its config and
-# its input width. `_check_config` reads layers only here, so a new layer is one entry
-# and its tests.
+# One entry per layer class. `module` and `keys` are the module and the config keys the
+# pinned Keras writes for it; `params` and `width` give its parameter count and its
+# output width from its config and its input width. `_check_config` reads layers only
+# here, so a new layer is one entry and its tests.
 ALLOWED_LAYERS = {
     "InputLayer": {
+        "module": "keras.layers",
         "keys": frozenset(
             {"batch_shape", "dtype", "name", "optional", "ragged", "sparse"}
         ),
@@ -265,6 +270,7 @@ ALLOWED_LAYERS = {
         "width": _input_width,
     },
     "Dense": {
+        "module": "keras.layers",
         "keys": frozenset(
             {
                 "activation",
@@ -287,16 +293,19 @@ ALLOWED_LAYERS = {
         "width": _dense_width,
     },
     "Dropout": {
+        "module": "keras.layers",
         "keys": frozenset({"dtype", "name", "noise_shape", "rate", "seed", "trainable"}),
         "params": _no_params,
         "width": _same_width,
     },
     "Activation": {
+        "module": "keras.layers",
         "keys": frozenset({"activation", "dtype", "name", "trainable"}),
         "params": _no_params,
         "width": _same_width,
     },
     "ReLU": {
+        "module": "keras.layers",
         "keys": frozenset(
             {"dtype", "max_value", "name", "negative_slope", "threshold", "trainable"}
         ),
@@ -304,6 +313,9 @@ ALLOWED_LAYERS = {
         "width": _same_width,
     },
 }
+
+
+_LAYER_MODULES = {name: entry["module"] for name, entry in ALLOWED_LAYERS.items()}
 
 
 def _check_architecture(architecture):
@@ -336,19 +348,19 @@ def _check_plain(where, value):
 
 
 def _check_object(obj, allowed, kind):
-    """Names: the class is in `allowed`, the module is Keras's, and the registered name
-    is null or the class. The other keys are plain values. Returns the class name."""
+    """Names: the class is in `allowed`, the module is the one `allowed` pins for it, and
+    the registered name is null or the class. The other keys are plain values.
+
+    Returns the class name.
+    """
     if not isinstance(obj, dict):
         raise InvalidNetworkError(f"A {kind} must be an object, got {obj!r}.")
     name = obj.get("class_name")
     if not (isinstance(name, str) and name in allowed):
         raise InvalidNetworkError(f"The {kind} class {name!r} is not allowed.")
-    module = obj.get("module")
-    if module is not None and not (
-        isinstance(module, str) and (module == "keras" or module.startswith("keras."))
-    ):
+    if obj.get("module") != allowed[name]:
         raise InvalidNetworkError(
-            f"The module {module!r} of {name} is not a Keras module."
+            f"The module of {name} must be {allowed[name]!r}, got {obj.get('module')!r}."
         )
     if obj.get("registered_name") not in (None, name):
         raise InvalidNetworkError(
@@ -414,7 +426,7 @@ def _check_layer(layer, width):
 
     Returns its parameter count and its output width.
     """
-    name = _check_object(layer, ALLOWED_LAYERS, "layer")
+    name = _check_object(layer, _LAYER_MODULES, "layer")
     entry = ALLOWED_LAYERS[name]
     config = layer.get("config")
     if not isinstance(config, dict):
