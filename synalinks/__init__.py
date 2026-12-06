@@ -200,6 +200,7 @@ from synalinks.api import TurnFaithfulness
 from synalinks.api import TurnRelevancy
 from synalinks.api import UpdateKnowledge
 from synalinks.api import VectorRAGAgent
+from synalinks.api import WeightSpaceProgrammer
 from synalinks.api import WriteInfo
 from synalinks.api import Xor
 from synalinks.api import __version__
