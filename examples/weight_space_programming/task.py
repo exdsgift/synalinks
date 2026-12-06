@@ -1,0 +1,102 @@
+"""The fixed task of the weight space programming experiment.
+
+Classify a point as ring "a" (radius 1) or ring "b" (radius 2) of two noisy
+concentric rings. Every script imports this module, so that all conditions share
+the data, the starting network, the program and the `fit` call.
+"""
+
+import os
+from typing import Literal
+
+import numpy as np
+
+import synalinks
+
+DATA_SEED = 0  # the same data for every run: the run seed does not touch it
+NOISE = 0.25  # standard deviation of the radius
+SPLIT_SIZES = (200, 200, 1000)  # train, validation, test
+LABELS = ("a", "b")
+MAX_PARAMS = 1_000
+DESCRIPTION = "Binary classification of points with two numeric features"
+# The agent's settings. The model id is an argument of `run_rlm.py`.
+TEMPERATURE = 0.0
+MAX_ITERATIONS = 30
+TIMEOUT = 60
+
+
+# No docstrings below: the agent reads them as the description of the schema.
+class Features(synalinks.DataModel):
+    x0: float
+    x1: float
+
+
+class Label(synalinks.DataModel):
+    label: Literal["a", "b"]
+
+
+def _split(rng, size):
+    """`size` points, half of each ring, in random order."""
+    ring = rng.permutation(np.repeat([0, 1], size // 2))
+    radius = rng.normal(1.0 + ring, NOISE)  # 1.0 for "a", 2.0 for "b"
+    angle = rng.uniform(0, 2 * np.pi, size)
+    points = np.column_stack([radius * np.cos(angle), radius * np.sin(angle)])
+    x = np.array([Features(x0=a, x1=b) for a, b in points.tolist()], dtype="object")
+    y = np.array([Label(label=LABELS[i]) for i in ring.tolist()], dtype="object")
+    return x, y
+
+
+def make_data():
+    """The (x, y) of the train, validation and test splits."""
+    rng = np.random.default_rng(DATA_SEED)
+    return [_split(rng, size) for size in SPLIT_SIZES]
+
+
+def starting_network(seed):
+    """The 42-parameter MLP every condition starts from, initialized with `seed`."""
+    # Keras binds its backend when it is imported: numpy needs no accelerator.
+    os.environ.setdefault("KERAS_BACKEND", "numpy")
+    import keras
+
+    keras.utils.set_random_seed(seed)
+    return keras.Sequential(
+        [
+            keras.Input((2,), name="features"),
+            keras.layers.Dense(8, activation="relu", name="hidden"),
+            keras.layers.Dense(2, name="output"),
+        ],
+        name="network",
+    )
+
+
+async def build_program(seed):
+    inputs = synalinks.Input(data_model=Features)
+    outputs = await synalinks.NeuralNetwork(
+        model=starting_network(seed),
+        data_model=Label,
+        max_params=MAX_PARAMS,
+        description=DESCRIPTION,
+    )(inputs)
+    return synalinks.Program(inputs=inputs, outputs=outputs)
+
+
+async def run(optimizer, seed):
+    """Train the program with `optimizer` and return its test accuracy."""
+    (x_train, y_train), (x_val, y_val), (x_test, y_test) = make_data()
+    program = await build_program(seed)
+    program.compile(reward=synalinks.rewards.ExactMatch(), optimizer=optimizer)
+    # One epoch of one batch is one proposal, and every child is scored on the
+    # whole validation split.
+    await program.fit(
+        x=x_train,
+        y=y_train,
+        validation_data=(x_val, y_val),
+        batch_size=len(x_train),
+        minibatch_size=None,
+        epochs=1,
+    )
+    # One batch: `evaluate` averages the batch means, so a short last batch would
+    # weigh as much as a full one.
+    metrics = await program.evaluate(
+        x=x_test, y=y_test, batch_size=len(x_test), verbose=0
+    )
+    return metrics["reward"]  # the mean of ExactMatch is the accuracy
