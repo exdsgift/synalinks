@@ -15,6 +15,8 @@ from synalinks.src import testing
 from synalinks.src.backend import DataModel
 from synalinks.src.backend import Trainable
 from synalinks.src.initializers import Empty
+from synalinks.src.metrics.lm_metrics import OptimizerTotalTokens
+from synalinks.src.modules.agents.rlm_agent import RecursiveLanguageModelAgent
 from synalinks.src.modules.core.input_module import Input
 from synalinks.src.modules.language_models import LanguageModel
 from synalinks.src.modules.neural import keras_adapter
@@ -22,6 +24,7 @@ from synalinks.src.modules.neural.neural_network import NeuralNetwork
 from synalinks.src.optimizers.weight_space_programmer import WeightSpaceProgrammer
 from synalinks.src.programs.program import Program
 from synalinks.src.rewards.exact_match import ExactMatch
+from synalinks.src.sandboxes.mirage_sandbox import MirageSandbox
 
 # Skip guard: Keras, jax and scipy come with the optional `synalinks[neural]` extra.
 # Keras binds its backend when it is imported, so the environment is restored right
@@ -592,10 +595,10 @@ class WeightSpaceProgrammerChoiceTest(testing.TestCase):
         self.assertEqual(kernel, HALF)
         self.assertEqual(optimizer.failed_proposals, 0)
 
-    async def test_the_base_search_is_left_to_the_agent(self):
+    async def test_without_a_language_model_the_search_raises(self):
         program, _ = await _program()
 
-        with self.assertRaises(NotImplementedError):
+        with self.assertRaisesRegex(ValueError, "language model"):
             await _step(program)
 
 
@@ -671,6 +674,225 @@ COUNTERS = (
     "rejected_candidates",
     "failed_proposals",
 )
+
+
+USAGE = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+
+
+def scripted_agent(snippets, final_candidate_id=None):
+    """The `litellm.acompletion` responses of an agent that runs the snippets.
+
+    One `run_python_code` call per snippet, then, when `final_candidate_id` is
+    given, the structured response of the RLM's closing call.
+    """
+    responses = [
+        {
+            "choices": [
+                {
+                    "message": {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": f"call_{i}",
+                                "type": "function",
+                                "function": {
+                                    "name": "run_python_code",
+                                    "arguments": json.dumps({"code": code}),
+                                },
+                            }
+                        ],
+                    }
+                }
+            ],
+            "usage": USAGE,
+        }
+        for i, code in enumerate(snippets)
+    ]
+    if final_candidate_id is not None:
+        content = json.dumps({"candidate_id": final_candidate_id})
+        responses.append({"choices": [{"message": {"content": content}}], "usage": USAGE})
+    return responses
+
+
+def _agent(**kwargs):
+    """An optimizer whose search is the RLM agent, on a scripted LM."""
+    return WeightSpaceProgrammer(
+        language_model=LanguageModel(model="ollama/mistral"), **kwargs
+    )
+
+
+async def _agent_step(program, snippets, final_candidate_id=None):
+    """One proposal whose agent runs the snippets."""
+    with mock.patch(
+        "litellm.acompletion",
+        side_effect=scripted_agent(snippets, final_candidate_id),
+    ):
+        await _step(program)
+
+
+def _propose_code(kernel):
+    """A snippet that proposes the network of the kernel and prints the result."""
+    architecture, weights = _network(kernel)
+    return f"print(propose({architecture!r}, {weights!r}))"
+
+
+def _codes(trajectory):
+    """The snippets that a trajectory ran, in order."""
+    return [
+        json.loads(call["function"]["arguments"])["code"]
+        for message in trajectory
+        for call in message.get("tool_calls") or []
+    ]
+
+
+def _printed(optimizer):
+    """What each snippet of the last proposal printed."""
+    return [
+        message["content"]["stdout"]
+        for message in optimizer.last_trajectory
+        if message["role"] == "tool"
+    ]
+
+
+class WeightSpaceProgrammerAgentTest(testing.TestCase):
+    async def test_the_agent_sees_the_network_and_the_fields_but_no_data(self):
+        optimizer = _agent()
+        program, _ = await _program(optimizer=optimizer)
+
+        await _agent_step(
+            program,
+            [
+                "import json\nprint(json.dumps(inputs))",
+                "submit(result={'candidate_id': 'parent'})",
+            ],
+        )
+
+        architecture, weights = _network(HALF)
+        self.assertEqual(
+            json.loads(_printed(optimizer)[0]),
+            {
+                "description": "Tell low from high.",
+                "architecture": architecture,
+                "weights": weights,
+                "input_fields": [
+                    {"name": "x", "type": "float"},
+                    {"name": "y", "type": "float"},
+                ],
+                "output_fields": [
+                    {"name": "label", "type": "str", "allowed_values": ["low", "high"]}
+                ],
+                "parent_reward": 0.5,
+                "max_evaluations": 10,
+            },
+        )
+
+    async def test_each_proposal_runs_in_a_new_sandbox_on_the_numpy_backend(self):
+        optimizer = _agent()
+        program, _ = await _program(optimizer=optimizer)
+        submit = "submit(result={'candidate_id': 'parent'})"
+
+        await _agent_step(
+            program,
+            [
+                "import os\nsecret = 1\nopen('note.txt', 'w').write('x')\n"
+                "print(os.environ['KERAS_BACKEND'])\n" + submit
+            ],
+        )
+        first = _printed(optimizer)
+        await _agent_step(
+            program,
+            [
+                "import os\nprint('secret' in globals(), os.path.exists('note.txt'))\n"
+                + submit
+            ],
+        )
+
+        self.assertEqual(first, ["numpy"])
+        self.assertEqual(_printed(optimizer), ["False False"])
+
+    async def test_a_snippet_cannot_read_a_file_outside_the_sandbox(self):
+        path = os.path.join(self.get_temp_dir(), "dataset.csv")
+        with open(path, "w") as f:
+            f.write("x,y,label")
+        optimizer = _agent()
+        program, _ = await _program(optimizer=optimizer)
+
+        await _agent_step(
+            program,
+            [
+                f"print(open({path!r}).read())",
+                "submit(result={'candidate_id': 'parent'})",
+            ],
+        )
+
+        tool_message, _ = [m for m in optimizer.last_trajectory if m["role"] == "tool"]
+        self.assertNotIn("label", tool_message["content"]["stdout"])
+        self.assertIn("error", tool_message["content"])
+
+    async def test_a_stored_id_written_by_the_closing_call_is_assigned(self):
+        optimizer = _agent(max_iterations=1)
+        program, network = await _program(optimizer=optimizer)
+
+        await _agent_step(
+            program,
+            [_propose_code(RIGHT) + "\n" + _propose_code(WRONG)],
+            final_candidate_id="c1",
+        )
+
+        self.assertEqual(_kernel(network.state), RIGHT)
+        self.assertEqual((optimizer.agent_turns, optimizer.code_executions), (2, 1))
+
+    async def test_an_agent_call_that_raises_warns_and_falls_back(self):
+        architecture, weights = _network(RIGHT)
+
+        async def failing(agent, inputs, training=False, sandbox=None):
+            await agent.tools["propose"](architecture=architecture, weights=weights)
+            raise RuntimeError("boom")
+
+        optimizer = _agent()
+        optimizer.last_trajectory = ["stale"]
+        program, network = await _program(optimizer=optimizer)
+        with (
+            mock.patch.object(
+                RecursiveLanguageModelAgent, "call", autospec=True, side_effect=failing
+            ),
+            mock.patch.object(
+                MirageSandbox, "aclose", autospec=True, side_effect=MirageSandbox.aclose
+            ) as aclose,
+            self.assertWarnsRegex(UserWarning, "RuntimeError: boom"),
+        ):
+            await _step(program)
+
+        self.assertEqual(_kernel(network.state), RIGHT)
+        self.assertIsNone(optimizer.last_trajectory)
+        aclose.assert_awaited_once()
+
+    async def test_a_proposal_records_its_trajectory_and_its_cost(self):
+        snippets = [
+            "print(propose('not json', []))",
+            "print(evaluate('parent'))\nsubmit(result={'candidate_id': 'parent'})",
+        ]
+        optimizer = _agent()
+        program, _ = await _program(optimizer=optimizer)
+
+        await _agent_step(program, snippets)
+
+        self.assertEqual(
+            {name: getattr(optimizer, name) for name in COUNTERS},
+            {
+                "agent_turns": 2,
+                "code_executions": 2,
+                "evaluations_used": 1,
+                "rejected_candidates": 1,
+                "failed_proposals": 0,
+            },
+        )
+        self.assertEqual(_codes(optimizer.last_trajectory), snippets)
+
+        await optimizer.on_train_begin(program.trainable_variables)
+
+        self.assertEqual([getattr(optimizer, name) for name in COUNTERS], [0] * 5)
+        self.assertIsNone(optimizer.last_trajectory)
 
 
 async def _busy_search(optimizer, state):
@@ -754,3 +976,107 @@ class WeightSpaceProgrammerFitTest(testing.TestCase):
         self.assertEqual(
             sorted(seen["x"], key=str), sorted((p.get_json() for p in TRAIN_X), key=str)
         )
+
+
+class Bits(DataModel):
+    a: float
+    b: float
+
+
+class Parity(DataModel):
+    label: Literal["same", "different"]
+
+
+XOR_X = np.array(
+    [Bits(a=0, b=0), Bits(a=1, b=1), Bits(a=0, b=1), Bits(a=1, b=0)], dtype="object"
+)
+XOR_Y = np.array(
+    [Parity(label=label) for label in ("same", "same", "different", "different")],
+    dtype="object",
+)
+# The weight values of an XOR network, record by record: `different` wins when
+# exactly one bit is set.
+XOR = [[1, 1, 1, 1], [0, -1], [0, 1, 0, -2], [0.5, 0]]
+PROPOSE_XOR = (
+    f"xor = [dict(r, values=v) for r, v in zip(inputs['weights'], {XOR})]\n"
+    "c1 = propose(inputs['architecture'], xor)['candidate_id']"
+)
+
+
+class WeightSpaceProgrammerAgentFitTest(testing.TestCase):
+    async def _fit(self, optimizer, snippets, final_candidate_id=None):
+        """Train an MLP that starts at zero on XOR, with a scripted agent."""
+        mlp = keras.Sequential(
+            [
+                keras.Input((2,), name="bits"),
+                keras.layers.Dense(2, activation="relu", name="hidden"),
+                keras.layers.Dense(2, name="output"),
+            ],
+            name="mlp",
+        )
+        mlp.set_weights([np.zeros(w.shape, "float32") for w in mlp.weights])
+        inputs = Input(data_model=Bits)
+        network = NeuralNetwork(
+            model=mlp, data_model=Parity, name="nn", description="Compute XOR."
+        )
+        program = Program(inputs=inputs, outputs=await network(inputs), name="xor")
+        program.compile(
+            reward=ExactMatch(), optimizer=optimizer, metrics=[OptimizerTotalTokens()]
+        )
+        self.assertEqual(len(network.state.get("best_candidates")), 0)
+        with mock.patch(
+            "litellm.acompletion",
+            side_effect=scripted_agent(snippets, final_candidate_id),
+        ):
+            history = await program.fit(
+                x=XOR_X,
+                y=XOR_Y,
+                validation_data=(XOR_X, XOR_Y),
+                batch_size=len(XOR_X),
+                minibatch_size=None,
+                epochs=1,
+                verbose=0,
+            )
+        values = [record["values"] for record in network.state.get("weights")]
+        return values, network, history.history
+
+    async def test_the_agent_trains_the_network_through_fit(self):
+        values, network, logs = await self._fit(
+            _agent(),
+            [
+                PROPOSE_XOR,
+                "print(evaluate(c1))",
+                "submit(result={'candidate_id': c1})",
+            ],
+        )
+
+        self.assertEqual(values, XOR)
+        self.assertEqual(len(network.state.get("best_candidates")), 1)
+        self.assertEqual(logs["val_reward"], [1.0])
+        self.assertIn("reward", logs)
+        self.assertEqual(
+            {name: logs[name] for name in COUNTERS},
+            {
+                "agent_turns": [3],
+                "code_executions": [3],
+                "evaluations_used": [1],
+                "rejected_candidates": [0],
+                "failed_proposals": [0],
+            },
+        )
+        self.assertGreater(logs["optimizer_total_tokens"][0], 0)
+
+    async def test_an_agent_that_never_submits_gets_its_best_evaluated_candidate(self):
+        values, _, logs = await self._fit(
+            _agent(max_iterations=2),
+            [
+                PROPOSE_XOR + "\nc2 = propose(inputs['architecture'], inputs['weights'])",
+                "print(evaluate(c1), evaluate(c2['candidate_id']))",
+            ],
+            final_candidate_id="c9",
+        )
+
+        self.assertEqual(values, XOR)
+        self.assertEqual(logs["agent_turns"], [3])
+        self.assertEqual(logs["evaluations_used"], [2])
+        self.assertEqual(logs["failed_proposals"], [0])
