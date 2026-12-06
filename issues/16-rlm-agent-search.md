@@ -20,3 +20,13 @@
 ## Notes from ticket 11 (2026-12-06)
 
 - Use the skip guard as ticket 11 wrote it, inside `mock.patch.dict(os.environ)` (spec item 9, amended), and name every layer and `Input` in tests: Keras numbers auto-generated names across models, so unnamed identical networks differ.
+
+## Notes from ticket 15 (2026-12-06)
+
+- Start from the ticket 15 branch: `_ProposalState`, `_propose`, `_evaluate`, the fallback chain, the counters and `get_config` are there. Ticket 16 adds the data models, `WSP_INSTRUCTIONS`, the `propose`/`evaluate` closures and the body of `_search`; the tests of ticket 15 drive `_search` through a `Scripted` subclass in `weight_space_programmer_test.py`.
+- The agent is built on the first `_search`, not in `build` (spec item 14; the architecture's Host tools paragraph is now amended to match).
+- `propose_new_candidates` does not catch exceptions: `_search` itself catches an agent failure, logs a warning, sets `last_trajectory` to `None` and returns `None`.
+- `reward_by_class` is keyed by `_target_key`, the whole target as JSON (`'{"label": "low"}'`), not the bare enum value, and is omitted unless the output has one enum field. `WSP_INSTRUCTIONS` must say so.
+- `reward` is the plain mean of `compute_reward`, not the compile reward's `reduction`; `evaluate_seconds` also records a run in which the program raised.
+- `_target_key` is imported inside `_evaluate`: a module-level import is circular (the trainer imports the optimizers).
+- Do not wait on a background pytest with `pgrep -f "bin/pytest"`: the waiting `bash -c` matches its own command line and never exits. Run pytest in the foreground, or wait on its PID.

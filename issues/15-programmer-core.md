@@ -6,15 +6,15 @@
 
 **Blocked by:** 13 (NeuralNetwork module with KerasNetwork state)
 
-**Status:** ready-for-agent
+**Status:** done (branch `claude/t15-programmer-core-05f880`, commit `6f29da80`; reviewed by the master on 2026-12-06; not yet merged into `feat/neural-network`)
 
-- [ ] Construction: `ValueError` for a negative budget, a non-int `max_iterations` and a non-positive `timeout`; `optimizers.get("weight_space_programmer")` returns an instance; a model-id string is resolved and kept on `self.language_model`; `get_config`/`from_config` round trip
-- [ ] `build` raises without a `KerasNetwork` variable and when one has no owning module; it tracks no program object and builds no agent
-- [ ] The `evaluate` and `propose` unit tests of item 16 pass through `_evaluate` and `_propose`
-- [ ] Choosing the result: a stored id is assigned; an unknown one falls back to the best evaluated, then to the last valid candidate; with nothing valid the variable is unchanged and `failed_proposals` is 1; `"parent"` leaves it unchanged with `failed_proposals` at 0
-- [ ] A subclass whose `_search` returns a fixed id gets that candidate assigned under the lock, with no LM call
-- [ ] `evaluations_used`, `rejected_candidates` and `failed_proposals` appear in the metrics `optimize` returns and are reset by `on_train_begin`; `evaluate_seconds` records each program run
-- [ ] Exported and registered in `ALL_OBJECTS`; `./shell/api_gen.sh` leaves no diff
+- [x] Construction: `ValueError` for a negative budget, a non-int `max_iterations` and a non-positive `timeout`; `optimizers.get("weight_space_programmer")` returns an instance; a model-id string is resolved and kept on `self.language_model`; `get_config`/`from_config` round trip
+- [x] `build` raises without a `KerasNetwork` variable and when one has no owning module; it tracks no program object and builds no agent
+- [x] The `evaluate` and `propose` unit tests of item 16 pass through `_evaluate` and `_propose`
+- [x] Choosing the result: a stored id is assigned; an unknown one falls back to the best evaluated, then to the last valid candidate; with nothing valid the variable is unchanged and `failed_proposals` is 1; `"parent"` leaves it unchanged with `failed_proposals` at 0
+- [x] A subclass whose `_search` returns a fixed id gets that candidate assigned under the lock, with no LM call
+- [x] `evaluations_used`, `rejected_candidates` and `failed_proposals` appear in the metrics `optimize` returns and are reset by `on_train_begin`; `evaluate_seconds` records each program run
+- [x] Exported and registered in `ALL_OBJECTS`; `./shell/api_gen.sh` leaves no diff
 
 ## Notes from ticket 11 (2026-12-06)
 
