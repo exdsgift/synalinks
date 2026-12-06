@@ -90,6 +90,7 @@ async def run(optimizer, seed):
         x=x_train,
         y=y_train,
         validation_data=(x_val, y_val),
+        validation_batch_size=len(x_val),  # one batch, as in the test evaluation below
         batch_size=len(x_train),
         minibatch_size=None,
         epochs=1,
