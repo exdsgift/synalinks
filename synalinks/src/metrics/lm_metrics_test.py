@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from types import SimpleNamespace
 from typing import Literal
 from unittest import mock
 from unittest.mock import patch
@@ -403,6 +404,74 @@ class OperationalMetricsAutoBindTest(testing.TestCase):
             [id(lm) for lm in lms],
             [id(program_lm), id(direct_judge_lm), id(program_judge_lm)],
         )
+
+    def test_collect_walks_compiled_optimizer(self):
+        # An optimizer's own LM (e.g. an agent writing the new variables) runs
+        # during the optimizer phase, outside the program's module tree.
+        program_lm = _stub_lm()
+        optimizer_lm = _stub_lm()
+        program = _FakeProgram(modules=[_FakeModule(lm=program_lm)])
+        program.optimizer = SimpleNamespace(language_model=optimizer_lm)
+        lms = _collect_language_models(program)
+        self.assertEqual([id(lm) for lm in lms], [id(program_lm), id(optimizer_lm)])
+
+    def test_collect_walks_optimizer_sub_language_model(self):
+        program_lm = _stub_lm()
+        optimizer_sub_lm = _stub_lm()
+        program = _FakeProgram(modules=[_FakeModule(lm=program_lm)])
+        program.optimizer = SimpleNamespace(sub_language_model=optimizer_sub_lm)
+        lms = _collect_language_models(program)
+        self.assertEqual([id(lm) for lm in lms], [id(program_lm), id(optimizer_sub_lm)])
+
+    def test_collect_without_optimizer_walks_modules_and_reward(self):
+        program_lm = _stub_lm()
+        judge_lm = _stub_lm()
+        program = _FakeProgram(modules=[_FakeModule(lm=program_lm)])
+        program._compile_reward = SimpleNamespace(
+            _user_reward=SimpleNamespace(language_model=judge_lm)
+        )
+        expected = [id(program_lm), id(judge_lm)]
+        # No `optimizer` attribute at all (plain modules and test fakes).
+        self.assertEqual([id(lm) for lm in _collect_language_models(program)], expected)
+        # A program compiled without an optimizer.
+        program.optimizer = None
+        self.assertEqual([id(lm) for lm in _collect_language_models(program)], expected)
+
+    def test_collect_dedupes_lm_shared_with_optimizer(self):
+        shared_lm = _stub_lm()
+        program = _FakeProgram(modules=[_FakeModule(lm=shared_lm)])
+        program.optimizer = SimpleNamespace(language_model=shared_lm)
+        lms = _collect_language_models(program)
+        self.assertEqual(len(lms), 1)
+        self.assertIs(lms[0], shared_lm)
+
+    def test_optimizer_total_tokens_counts_optimizer_lm_calls(self):
+        program_lm = _stub_lm()
+        optimizer_lm = _stub_lm()
+        program = _FakeProgram(modules=[_FakeModule(lm=program_lm)])
+        program.optimizer = SimpleNamespace(language_model=optimizer_lm)
+        m = OptimizerTotalTokens()
+        m.bind_program(program)
+        _record(
+            optimizer_lm,
+            prompt=200,
+            completion=40,
+            elapsed=0.0,
+            cost=0.0,
+            phase="optimizer",
+        )
+        self.assertEqual(m.result(), 240)
+
+    def test_budget_stopping_counts_optimizer_lm_cost(self):
+        program_lm = _stub_lm()
+        optimizer_lm = _stub_lm()
+        program = _FakeProgram(modules=[_FakeModule(lm=program_lm)])
+        program.optimizer = SimpleNamespace(language_model=optimizer_lm)
+        callback = BudgetStopping(max_cost=1.0)
+        callback.set_program(program)
+        self.assertEqual(callback.spent_cost, 0.0)
+        optimizer_lm.cumulated_cost += 0.25
+        self.assertEqual(callback.spent_cost, 0.25)
 
     def test_bind_program_aggregates_sub_language_model_tokens(self):
         # End-to-end version of the bug: a metric bound to a program whose
