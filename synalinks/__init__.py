@@ -121,6 +121,7 @@ from synalinks.api import MLflowDataset
 from synalinks.api import Module
 from synalinks.api import MultiDecision
 from synalinks.api import MultiServerMCPClient
+from synalinks.api import NeuralNetwork
 from synalinks.api import NonAdvice
 from synalinks.api import Not
 from synalinks.api import NotFoundException
