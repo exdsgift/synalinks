@@ -93,6 +93,50 @@ def _blow_up():
     return keras_adapter.to_variable(model)
 
 
+def _functional(*units, between=()):
+    """The architecture and records of a Functional MLP with random weights, with the
+    `between` layers after the first Dense."""
+    inputs = keras.Input((3,), name="features")
+    outputs = inputs
+    for i, width in enumerate(units):
+        outputs = keras.layers.Dense(width, name=f"dense_{i}")(outputs)
+        if i == 0:
+            for layer in between:
+                outputs = layer(outputs)
+    model = keras.Model(inputs, outputs, name="net")
+    return keras_adapter.to_variable(_with_random_weights(model))
+
+
+_BETWEEN = {
+    "dropout": lambda name: keras.layers.Dropout(0.1, name=name),
+    "activation": lambda name: keras.layers.Activation("tanh", name=name),
+    "relu": lambda name: keras.layers.ReLU(name=name),
+}
+
+
+def _stack(units, use_bias, between):
+    """A Sequential of Dense layers with a `between` layer after each but the last."""
+    layers = [keras.Input((3,), name="features")]
+    for i, width in enumerate(units):
+        layers.append(
+            keras.layers.Dense(width, use_bias=use_bias, name=f"dense_{i}"),
+        )
+        if i < len(units) - 1:
+            layers.append(_BETWEEN[between](f"between_{i}"))
+    return keras.Sequential(layers, name="stack")
+
+
+def _layers(config):
+    return config["config"]["layers"]
+
+
+def _edit(architecture, edit):
+    """The architecture after `edit` changed its parsed config in place."""
+    config = json.loads(architecture)
+    edit(config)
+    return json.dumps(config, sort_keys=True)
+
+
 def _bits(values):
     """The float32 bit patterns of `values`."""
     return np.asarray(values, dtype=np.float32).view(np.uint32)
@@ -199,20 +243,257 @@ class ToVariableTest(testing.TestCase):
         self.assertNotIn("compile_config", json.loads(after[0]))
 
 
+_DEFAULT_LAYERS = {
+    "InputLayer": lambda: keras.layers.InputLayer(shape=(3,)),
+    "Dense": lambda: keras.layers.Dense(2),
+    "Dropout": lambda: keras.layers.Dropout(0.5),
+    "Activation": lambda: keras.layers.Activation("relu"),
+    "ReLU": lambda: keras.layers.ReLU(),
+}
+
+
+class AllowlistTest(testing.TestCase):
+    def test_every_allowed_initializer_resolves_to_its_own_class(self):
+        for name in sorted(keras_adapter.ALLOWED_INITIALIZERS):
+            with self.subTest(name):
+                self.assertEqual(type(keras.initializers.get(name)).__name__, name)
+
+    def test_every_allowed_activation_resolves(self):
+        for name in sorted(keras_adapter.ALLOWED_ACTIVATIONS):
+            with self.subTest(name):
+                self.assertTrue(callable(keras.activations.get(name)))
+
+    def test_every_allowed_layer_is_pinned_by_a_default_instance(self):
+        # Adding an `ALLOWED_LAYERS` entry means adding its default instance here.
+        self.assertEqual(set(keras_adapter.ALLOWED_LAYERS), set(_DEFAULT_LAYERS))
+
+    def test_the_config_keys_of_a_default_layer_are_allowed(self):
+        for name, make in _DEFAULT_LAYERS.items():
+            with self.subTest(name):
+                keys = set(make().get_config())
+                self.assertLessEqual(keys, keras_adapter.ALLOWED_LAYERS[name]["keys"])
+
+    def test_a_stock_sequential_passes_the_walk(self):
+        architecture, records = _network(4, 2)
+        count = keras_adapter._check_config(json.loads(architecture))
+        self.assertEqual(count, sum(len(r["values"]) for r in records))
+
+    def test_a_stock_functional_passes_the_walk(self):
+        architecture, records = _functional(4, 2)
+        count = keras_adapter._check_config(json.loads(architecture))
+        self.assertEqual(count, sum(len(r["values"]) for r in records))
+
+    def test_a_functional_with_every_allowed_layer_passes_the_walk(self):
+        between = [_BETWEEN[name](name) for name in _BETWEEN]
+        architecture, records = _functional(4, 2, between=between)
+        count = keras_adapter._check_config(json.loads(architecture))
+        self.assertEqual(count, sum(len(r["values"]) for r in records))
+
+    @parameterized.product(
+        units=[(4, 2), (8, 16, 2), (5, 5, 5, 1)],
+        use_bias=[True, False],
+        between=list(_BETWEEN),
+    )
+    def test_the_computed_count_equals_count_params(self, units, use_bias, between):
+        model = _stack(units, use_bias, between)
+        architecture, _ = keras_adapter.to_variable(model)
+        count = keras_adapter._check_config(json.loads(architecture))
+        self.assertEqual(count, model.count_params())
+
+
 def _build(architecture, records, input_size=3, output_size=2, max_params=1000):
     return keras_adapter.build_network(
         architecture, records, input_size, output_size, max_params
     )
 
 
+def _object(class_name, module="keras.layers", config=None):
+    return {
+        "class_name": class_name,
+        "config": config or {},
+        "module": module,
+        "registered_name": None,
+    }
+
+
+# What check 2 refuses on the first Dense of `_network(4, 2)` (a Sequential): the edit to
+# the layer entry, and what the error message must name.
+_REFUSED_LAYERS = [
+    ("lambda_layer", lambda l: l.update(class_name="Lambda"), "Lambda"),
+    ("tfsm_layer", lambda l: l.update(class_name="TFSMLayer"), "TFSMLayer"),
+    ("conv1d_layer", lambda l: l.update(class_name="Conv1D"), "Conv1D"),
+    (
+        "batch_normalization_layer",
+        lambda l: l.update(class_name="BatchNormalization"),
+        "BatchNormalization",
+    ),
+    ("container_in_layers", lambda l: l.update(class_name="Sequential"), "Sequential"),
+    (
+        "function_activation_reference",
+        lambda l: l["config"].update(
+            activation=_object("function", "keras.activations", "relu")
+        ),
+        "activation",
+    ),
+    (
+        "activation_outside_the_list",
+        lambda l: l["config"].update(activation="swoosh"),
+        "activation",
+    ),
+    (
+        "activation_that_changes_the_width",
+        lambda l: l["config"].update(activation="glu"),
+        "activation",
+    ),
+    ("keras_hub_module", lambda l: l.update(module="keras_hub.layers"), "module"),
+    (
+        "registered_name_that_differs",
+        lambda l: l.update(registered_name="Custom>Dense"),
+        "registered_name",
+    ),
+    (
+        "regularizer",
+        lambda l: l["config"].update(
+            kernel_regularizer=_object("L2", "keras.regularizers", {"l2": 0.01})
+        ),
+        "kernel_regularizer",
+    ),
+    (
+        "constraint",
+        lambda l: l["config"].update(bias_constraint="max_norm"),
+        "bias_constraint",
+    ),
+    ("lora_rank", lambda l: l["config"].update(lora_rank=4), "lora_rank"),
+    (
+        "quantization_config",
+        lambda l: l["config"].update(quantization_config={"mode": "int8"}),
+        "quantization_config",
+    ),
+    (
+        "float16_policy",
+        lambda l: l["config"]["dtype"]["config"].update(name="float16"),
+        "float32",
+    ),
+    (
+        "quantized_policy",
+        lambda l: l["config"]["dtype"].update(class_name="QuantizedDTypePolicy"),
+        "QuantizedDTypePolicy",
+    ),
+    ("bare_float16_dtype", lambda l: l["config"].update(dtype="float16"), "float32"),
+    ("unknown_config_key", lambda l: l["config"].update(input_dim=3), "input_dim"),
+    (
+        "initializer_outside_the_list",
+        lambda l: l["config"]["kernel_initializer"].update(class_name="Custom"),
+        "Custom",
+    ),
+    (
+        "initializer_that_is_a_name",
+        lambda l: l["config"].update(kernel_initializer="glorot_uniform"),
+        "kernel_initializer",
+    ),
+    (
+        "object_in_a_plain_value",
+        lambda l: l["config"].update(name=_object("SeedGenerator", "keras.random")),
+        "SeedGenerator",
+    ),
+    ("zero_units", lambda l: l["config"].update(units=0), "units"),
+    ("negative_units", lambda l: l["config"].update(units=-3), "units"),
+    ("bool_units", lambda l: l["config"].update(units=True), "units"),
+    ("float_units", lambda l: l["config"].update(units=4.0), "units"),
+    ("missing_units", lambda l: l["config"].pop("units"), "units"),
+    (
+        "build_config_shape_that_disagrees",
+        lambda l: l.update(build_config={"input_shape": [None, 5_000_000]}),
+        "build_config",
+    ),
+    (
+        "build_config_with_a_shapes_dict",
+        lambda l: l.update(
+            build_config={"shapes_dict": {"input_shape": [None, 5_000_000]}}
+        ),
+        "build_config",
+    ),
+]
+
+
+def _tensor(layer):
+    """The `__keras_tensor__` config that a Functional layer reads."""
+    return layer["inbound_nodes"][0]["args"][0]["config"]
+
+
+def _read_each_other(config):
+    _tensor(_layers(config)[1]).update(keras_history=["dense_1", 0, 0])
+    _tensor(_layers(config)[2]).update(keras_history=["dense_0", 0, 0])
+
+
+# What check 2 refuses on the Functional of `_functional(4, 2)`: the edit to the parsed
+# config, and what the error message must name.
+_REFUSED_GRAPHS = [
+    (
+        "dangling_reference",
+        lambda c: _tensor(_layers(c)[1]).update(keras_history=["ghost", 0, 0]),
+        "ghost",
+    ),
+    (
+        "tensor_shape_that_disagrees",
+        lambda c: _tensor(_layers(c)[1]).update(shape=[None, 5_000_000]),
+        "shape",
+    ),
+    ("layers_that_read_each_other", _read_each_other, "cannot be determined"),
+    (
+        "two_input_tensors",
+        lambda c: _layers(c)[1]["inbound_nodes"][0]["args"].append(
+            _layers(c)[1]["inbound_nodes"][0]["args"][0]
+        ),
+        "exactly one",
+    ),
+    (
+        "object_in_the_kwargs",
+        lambda c: _layers(c)[1]["inbound_nodes"][0]["kwargs"].update(
+            mask=_object("Lambda")
+        ),
+        "Lambda",
+    ),
+    ("duplicate_layer_name", lambda c: _layers(c)[2].update(name="dense_0"), "unique"),
+    (
+        "input_layer_with_an_inbound_node",
+        lambda c: _layers(c)[0].update(inbound_nodes=[{"args": [], "kwargs": {}}]),
+        "inbound",
+    ),
+    (
+        "output_that_is_not_a_layer",
+        lambda c: c["config"].update(output_layers=["ghost", 0, 0]),
+        "output_layers",
+    ),
+    (
+        "input_that_is_not_the_input_layer",
+        lambda c: c["config"].update(input_layers=["dense_0", 0, 0]),
+        "input_layers",
+    ),
+]
+
+_MALFORMED = [
+    [],
+    "text",
+    {"class_name": "Sequential"},
+    {"class_name": "Sequential", "config": []},
+    {"class_name": "Sequential", "config": {"layers": "x"}},
+    {"class_name": ["Sequential"], "config": {"layers": []}},
+    {"class_name": "Sequential", "config": {"layers": [1]}},
+    {"class_name": "Sequential", "config": {"layers": []}},
+    {"class_name": "Sequential", "config": {"layers": [_object("InputLayer")]}},
+]
+
+
 class BuildNetworkTest(testing.TestCase):
-    def assert_refused_before_keras(self, architecture, records, **kwargs):
+    def assert_refused_before_keras(self, architecture, records, match="", **kwargs):
         """Checks 1 to 4 refuse without creating a Keras object."""
-        real = serialization_lib.deserialize_keras_object
         with mock.patch.object(
-            serialization_lib, "deserialize_keras_object", wraps=real
+            serialization_lib,
+            "deserialize_keras_object",
+            side_effect=AssertionError("Keras was reached"),
         ) as spy:
-            with self.assertRaises(InvalidNetworkError):
+            with self.assertRaisesRegex(InvalidNetworkError, match):
                 _build(architecture, records, **kwargs)
         spy.assert_not_called()
 
@@ -266,9 +547,101 @@ class BuildNetworkTest(testing.TestCase):
         self.assertIsInstance(_build(named(1_000), records), keras.Model)
         self.assert_refused_before_keras(named(40_000), records)
 
+    @parameterized.named_parameters(*_REFUSED_LAYERS)
+    def test_a_first_dense_layer_that_breaks_a_rule_is_refused(self, edit, message):
+        architecture, records = _network(4, 2)
+        refused = _edit(architecture, lambda config: edit(_layers(config)[1]))
+        self.assert_refused_before_keras(refused, records, match=message)
+
+    @parameterized.named_parameters(*_REFUSED_GRAPHS)
+    def test_a_functional_graph_that_breaks_a_rule_is_refused(self, edit, message):
+        architecture, records = _functional(4, 2)
+        self.assert_refused_before_keras(
+            _edit(architecture, edit), records, match=message
+        )
+
+    def test_a_stock_functional_with_a_null_build_config_is_accepted(self):
+        architecture, records = _functional(4, 2)
+        self.assertIsNone(json.loads(architecture)["build_config"]["input_shape"])
+        self.assertIsInstance(_build(architecture, records), keras.Model)
+
+    def test_a_second_input_layer_is_refused(self):
+        architecture, records = _network(4, 2)
+        refused = _edit(
+            architecture,
+            lambda config: _layers(config).append(copy.deepcopy(_layers(config)[0])),
+        )
+        self.assert_refused_before_keras(refused, records, match="InputLayer")
+
+    def test_a_network_without_an_input_layer_is_refused(self):
+        architecture, records = _network(4, 2)
+        refused = _edit(architecture, lambda config: _layers(config).pop(0))
+        self.assert_refused_before_keras(refused, records, match="InputLayer")
+
+    @parameterized.parameters(
+        ([None, 0],),
+        ([None, True],),
+        ([3, 3],),
+        ([None],),
+        ([None, 3, 1],),
+        ([None, 2.5],),
+    )
+    def test_a_batch_shape_that_is_not_null_and_a_width_is_refused(self, shape):
+        architecture, records = _network(4, 2)
+        refused = _edit(
+            architecture,
+            lambda config: _layers(config)[0]["config"].update(batch_shape=shape),
+        )
+        self.assert_refused_before_keras(refused, records, match="batch_shape")
+
+    def test_a_container_build_config_that_disagrees_is_refused(self):
+        architecture, records = _network(4, 2)
+        refused = _edit(
+            architecture,
+            lambda config: config.update(build_config={"input_shape": [None, 7]}),
+        )
+        self.assert_refused_before_keras(refused, records, match="build_config")
+
+    def test_a_container_policy_other_than_float32_is_refused(self):
+        architecture, records = _network(4, 2)
+        refused = _edit(
+            architecture,
+            lambda config: config["config"]["dtype"]["config"].update(name="float16"),
+        )
+        self.assert_refused_before_keras(refused, records, match="float32")
+
+    @parameterized.parameters(*[(config,) for config in _MALFORMED])
+    def test_a_malformed_config_is_refused(self, config):
+        _, records = _network(4, 2)
+        self.assert_refused_before_keras(json.dumps(config), records)
+
+    def test_an_architecture_nested_too_deeply_is_refused(self):
+        _, records = _network(4, 2)
+        self.assert_refused_before_keras("[" * 30_000 + "]" * 30_000, records)
+
+    def test_a_dense_layer_over_max_params_is_refused_by_the_count(self):
+        architecture, _ = keras_adapter.to_variable(_mlp(4))
+        huge = _edit(
+            architecture,
+            lambda config: _layers(config)[1]["config"].update(units=2**31),
+        )
+        # No records: only the count can refuse it, and a Keras object would take 25 GB.
+        self.assert_refused_before_keras(huge, [], match="parameters", max_params=1000)
+
+    def test_the_parameter_count_is_compared_with_max_params(self):
+        architecture, records = _network(4, 2)
+        self.assertIsInstance(_build(architecture, records, max_params=26), keras.Model)
+        self.assert_refused_before_keras(
+            architecture, records, match="parameters", max_params=25
+        )
+
     def test_records_over_max_params_are_refused(self):
         architecture, records = _network(4, 2)
-        self.assert_refused_before_keras(architecture, records, max_params=25)
+        # The network has 26 parameters, so the count passes and the records do not.
+        records.append({"path": "ghost/bias", "shape": [1], "values": [0.0]})
+        self.assert_refused_before_keras(
+            architecture, records, match="more than", max_params=26
+        )
 
     @parameterized.parameters(float("nan"), float("inf"), float("-inf"), 1e39, 10**400)
     def test_a_value_that_is_not_a_finite_float32_is_refused(self, value):
@@ -344,6 +717,13 @@ class BuildNetworkTest(testing.TestCase):
         self.assertIn(missing, str(context.exception))
         self.assertIn("ghost/kernel", str(context.exception))
 
+    def test_a_duplicate_path_is_refused(self):
+        architecture, records = _network(4, 2)
+        records.append(copy.deepcopy(records[0]))
+        with self.assertRaisesRegex(InvalidNetworkError, "more than once") as context:
+            _build(architecture, records)
+        self.assertIn(records[0]["path"], str(context.exception))
+
     def test_a_wrong_shape_is_refused(self):
         architecture, records = _network(4, 2)
         records[0]["shape"] = [4, 3]  # same number of values as the (3, 4) kernel
@@ -371,7 +751,13 @@ class BuildNetworkTest(testing.TestCase):
         extra = records + [{"path": "ghost/kernel", "shape": [1], "values": [0.0]}]
         blow_up, blow_up_records = _blow_up()
         unfit = _with_unfit_dropout(architecture)
+        lambda_layer = _edit(
+            architecture, lambda config: _layers(config)[1].update(class_name="Lambda")
+        )
         cases = {
+            "1 before 2": (lambda_layer.ljust(65_537), records, {}, "bytes"),
+            "2 before 3": (lambda_layer, records, {"max_params": 1}, "Lambda"),
+            "3 before 4": (architecture, nan, {"max_params": 25}, "parameters"),
             "1 before 4": ("{not json", nan, {}, "JSON"),
             "4 before 5": (unfit, nan, {}, "finite float32"),
             "5 before 6": (unfit, extra, {}, "Keras refused"),
