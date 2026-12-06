@@ -6,7 +6,7 @@
 
 **Blocked by:** 13 (NeuralNetwork module with KerasNetwork state)
 
-**Status:** done (branch `claude/t15-programmer-core-05f880`, commit `6f29da80`; reviewed by the master on 2026-12-06; not yet merged into `feat/neural-network`)
+**Status:** done (branch `claude/t15-programmer-core-05f880`, commit `6f29da80`; reviewed by the master on 2026-12-06; merged into `feat/neural-network` at `6f7ed1f5`)
 
 - [x] Construction: `ValueError` for a negative budget, a non-int `max_iterations` and a non-positive `timeout`; `optimizers.get("weight_space_programmer")` returns an instance; a model-id string is resolved and kept on `self.language_model`; `get_config`/`from_config` round trip
 - [x] `build` raises without a `KerasNetwork` variable and when one has no owning module; it tracks no program object and builds no agent
