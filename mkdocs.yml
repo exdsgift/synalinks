@@ -191,6 +191,9 @@ nav:
         - Synalinks API/Modules API/Synthesis Modules/index.md
         - Synalinks API/Modules API/Synthesis Modules/PythonSynthesis module.md
         - Synalinks API/Modules API/Synthesis Modules/SequentialPlanSynthesis module.md
+      - Neural Modules:
+        - Synalinks API/Modules API/Neural Modules/index.md
+        - Synalinks API/Modules API/Neural Modules/NeuralNetwork module.md
       - Retrievers Modules:
         - Synalinks API/Modules API/Retrievers Modules/index.md
         - Synalinks API/Modules API/Retrievers Modules/SimilaritySearch module.md
