@@ -6,13 +6,13 @@
 
 **Blocked by:** 16 (RLM agent search), 18 (Experiment task and random-search baseline)
 
-**Status:** ready-for-agent
+**Status:** done (branch `claude/t19-lm-run-script-0249ec`, commit `8af797d0`; reviewed by the master on 2026-12-07; not yet merged into `feat/neural-network`)
 
-- [ ] Arguments as in item 20; LM settings as in item 19
-- [ ] The cap check sums the `cost` of the existing LM result files and refuses before training when that sum plus `--projected-cost` exceeds `--cap-usd`, with one runnable check on temporary result files
-- [ ] A run writes the trajectory and a result file with every field item 20 lists
-- [ ] The API key is read from the environment; without it the script stops with a clear error before training
-- [ ] No real LM is called in this ticket: the first real run is ticket 20
+- [x] Arguments as in item 20; LM settings as in item 19
+- [x] The cap check sums the `cost` of the existing LM result files and refuses before training when that sum plus `--projected-cost` exceeds `--cap-usd`, with one runnable check on temporary result files
+- [x] A run writes the trajectory and a result file with every field item 20 lists
+- [x] The API key is read from the environment; without it the script stops with a clear error before training
+- [x] No real LM is called in this ticket: the first real run is ticket 20
 
 ## Notes from ticket 18 (2026-12-06)
 
