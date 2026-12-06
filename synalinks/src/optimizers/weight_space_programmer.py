@@ -67,6 +67,7 @@ class AgentInputs(DataModel):
     description: str
     architecture: str
     weights: list[WeightRecord]
+    max_params: int
     input_fields: list[FieldSpec]
     output_fields: list[OutputSpec]
     parent_reward: float
@@ -82,6 +83,13 @@ class AgentOutput(DataModel):
     )
 
 
+# The layers the Keras adapter accepts, in its table order.
+_LAYERS = [
+    f"`{name}`"
+    for name, entry in keras_adapter.ALLOWED_LAYERS.items()
+    if entry["module"] == "keras.layers"
+]
+
 # The instructions the agent gets after the RLM's own. Frozen: the experiment's
 # README quotes them.
 WSP_INSTRUCTIONS = """
@@ -95,6 +103,7 @@ unit should compute, and set the weights yourself.
 - `weights`: one record per weight array, `{"path", "shape", "values"}`, with
   the values flattened in row-major order. A Dense kernel has the shape
   `[inputs, units]`.
+- `max_params`: the most parameters the network may have.
 - `input_fields`: the input fields, in the order of the input units.
 - `output_fields`: the output fields, in the order of the output units. With
   one field that has `allowed_values`, output unit i stands for
@@ -112,9 +121,9 @@ arrays into lists with `.tolist()`, and the config into a string with
   required, and stores it. It returns `{"candidate_id": "c1"}` (then "c2", and
   so on; the same network proposed twice gets a new id) or `{"error": ...}`
   naming the problem. It is free, but every rejected network is counted. At
-  most 64 candidates per proposal. Only `InputLayer`, `Dense`, `Dropout`,
-  `Activation` and `ReLU` layers in a `Sequential` or `Functional` model are
-  accepted, within a parameter limit.
+  most 64 candidates per proposal. The network must be a `Sequential` or
+  `Functional` model with at most `inputs["max_params"]` parameters, built
+  only from these layers: {layers}.
 - `evaluate(candidate_id)` runs the program on the training batch with that
   candidate and returns `{"reward": ...}`, the mean of the per-sample rewards.
   When the output is one field with allowed values, it also returns
@@ -145,7 +154,7 @@ reasoning about what each unit computes.
 To add capacity without losing what the network already computes, widen a
 hidden layer by copying a unit and splitting its outgoing weights between the
 copies (Net2Net).
-""".strip()
+""".strip().replace("{layers}", ", ".join(_LAYERS[:-1]) + " and " + _LAYERS[-1])
 
 
 @dataclass
@@ -401,7 +410,7 @@ class WeightSpaceProgrammer(Optimizer):
             return None
         finally:
             await sandbox.aclose()
-        self.agent_turns += language_model.cumulated_calls - calls
+            self.agent_turns += language_model.cumulated_calls - calls
         self.last_trajectory = output.get("messages")
         self.code_executions += sum(
             call["function"]["name"] == "run_python_code"
@@ -453,6 +462,7 @@ class WeightSpaceProgrammer(Optimizer):
         return AgentInputs(
             description=state.variable.description,
             **state.candidates["parent"],
+            max_params=module.max_params,
             input_fields=[
                 FieldSpec(name=name, type=kind)
                 for name, kind, _ in _fields(module.input_schema)

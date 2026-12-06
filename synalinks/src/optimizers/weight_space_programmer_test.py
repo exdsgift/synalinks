@@ -21,6 +21,7 @@ from synalinks.src.modules.core.input_module import Input
 from synalinks.src.modules.language_models import LanguageModel
 from synalinks.src.modules.neural import keras_adapter
 from synalinks.src.modules.neural.neural_network import NeuralNetwork
+from synalinks.src.optimizers.weight_space_programmer import WSP_INSTRUCTIONS
 from synalinks.src.optimizers.weight_space_programmer import WeightSpaceProgrammer
 from synalinks.src.programs.program import Program
 from synalinks.src.rewards.exact_match import ExactMatch
@@ -774,6 +775,7 @@ class WeightSpaceProgrammerAgentTest(testing.TestCase):
                 "description": "Tell low from high.",
                 "architecture": architecture,
                 "weights": weights,
+                "max_params": 10_000,
                 "input_fields": [
                     {"name": "x", "type": "float"},
                     {"name": "y", "type": "float"},
@@ -866,6 +868,32 @@ class WeightSpaceProgrammerAgentTest(testing.TestCase):
         self.assertEqual(_kernel(network.state), RIGHT)
         self.assertIsNone(optimizer.last_trajectory)
         aclose.assert_awaited_once()
+
+    async def test_the_turns_of_an_agent_that_raises_still_count(self):
+        call = RecursiveLanguageModelAgent.call
+
+        async def failing(agent, *args, **kwargs):
+            await call(agent, *args, **kwargs)
+            raise RuntimeError("boom")
+
+        optimizer = _agent()
+        program, _ = await _program(optimizer=optimizer)
+        with (
+            mock.patch.object(
+                RecursiveLanguageModelAgent, "call", autospec=True, side_effect=failing
+            ),
+            self.assertWarnsRegex(UserWarning, "RuntimeError: boom"),
+        ):
+            await _agent_step(
+                program, ["print(1)", "submit(result={'candidate_id': 'parent'})"]
+            )
+
+        self.assertEqual(optimizer.agent_turns, 2)
+
+    def test_the_instructions_name_every_allowed_layer(self):
+        self.assertTrue(
+            all(f"`{name}`" in WSP_INSTRUCTIONS for name in keras_adapter.ALLOWED_LAYERS)
+        )
 
     async def test_a_proposal_records_its_trajectory_and_its_cost(self):
         snippets = [
