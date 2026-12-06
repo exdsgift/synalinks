@@ -13,3 +13,8 @@
 - [ ] A run writes the trajectory and a result file with every field item 20 lists
 - [ ] The API key is read from the environment; without it the script stops with a clear error before training
 - [ ] No real LM is called in this ticket: the first real run is ticket 20
+
+## Notes from ticket 18 (2026-12-06)
+
+- Train and score through `task.run(optimizer, seed)`, which returns the test accuracy; `task.py` also holds `DESCRIPTION`, `TEMPERATURE`, `MAX_ITERATIONS`, `TIMEOUT` and `MAX_PARAMS`.
+- Use the field names of `results/random_b<budget>_s<seed>.json`: `budget`, `seed`, `test_accuracy`, the five counters, `evaluate_seconds`, `wall_seconds`; add the tokens, `cost` (US dollars) and the model id.

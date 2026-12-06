@@ -30,7 +30,7 @@ Tickets 10-24 in [issues/](issues/), one file each, with **Lands in** (pull requ
 
 - PR 1: 10. PR 2: 11, 12, 13, 14 (Should). PR 3: 15, 16, 17 (Should). PR 4 (hackathon branch only): 18, 19, 20 (HITL), 21 (Should), 22, 23 (HITL), 24.
 - Shortest path to the first real run: 11 → 13 → 15 → 16 → 19 → 20. The pilot (20) also waits for the allowlist (12), because it deserializes agent-written configs on the host and safe mode alone is rejected (spec, Alternative K).
-- Done: 10 (PR 1 merged into the fork as exdsgift/synalinks#2), 11, 12, 13, 14, 15 (12 to 15 merged into `feat/neural-network`, last at `6f7ed1f5`; optimizers, neural, module and metrics tests: 469 passed). Workers start from the branch of the tickets they depend on; the spec's amendments from ticket 11 (`to_variable`, `build_config` shapes, duplicate paths, skip guard, layer names) are in the main checkout and not yet committed, so briefs point to the spec by absolute path.
+- Done: 10 (PR 1 merged into the fork as exdsgift/synalinks#2), 11, 12, 13, 14, 15 (12 to 15 merged into `feat/neural-network`, last at `6f7ed1f5`; optimizers, neural, module and metrics tests: 469 passed), 18 (on its own branch, not yet merged; random search: test accuracy 0.513 at budget 10 seed 0, 0.578 at budget 25 seed 1). Workers start from the branch of the tickets they depend on; the spec's amendments from ticket 11 (`to_variable`, `build_config` shapes, duplicate paths, skip guard, layer names) are in the main checkout and not yet committed, so briefs point to the spec by absolute path.
 - Definition of done for every AFK ticket: written test-first; `./shell/lint.sh` clean; `uvx black --line-length 90` and `uvx ruff format` on the touched files only; Keras and sandbox tests pass in the Linux container of the spec's Verification Plan, or in fork CI; the master session reviews the diff before the ticket's Status becomes `done`. The full `./shell/test.sh` runs before each pull request.
 
 ## Decisions so far
@@ -50,7 +50,7 @@ Tickets 10-24 in [issues/](issues/), one file each, with **Lands in** (pull requ
 ## Not yet specified
 
 - The loader fix for dict-valued variable fields, as its own small PR, if implementation hits it.
-- Small upstream core fixes found in ticket 13: `Module._maybe_build` with a single input (fixed in commit `b8c500b0`, which can go upstream on its own) and `Module.get_build_config` losing the input schema (worked around in `NeuralNetwork`).
+- Small upstream core fixes found in ticket 13: `Module._maybe_build` with a single input (fixed in commit `b8c500b0`, which can go upstream on its own) and `Module.get_build_config` losing the input schema (worked around in `NeuralNetwork`). From ticket 18: `Trainer.fit` (validation) and `Trainer.evaluate` average batch means, so a short last batch weighs as much as a full one (worked around with one batch per split).
 
 ## Out of scope
 

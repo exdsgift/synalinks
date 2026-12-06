@@ -6,11 +6,11 @@
 
 **Blocked by:** 15 (WeightSpaceProgrammer core behind the `_search` seam)
 
-**Status:** ready-for-agent
+**Status:** done (branch `claude/t18-random-baseline-821e68`, commits `b01734df` and `bd813586`; reviewed by the master on 2026-12-06; not yet merged into `feat/neural-network`)
 
-- [ ] The shared task matches the fixed parameters of item 19; the data seed is 0 for every run, and the run seed sets only the network's initialization and the random search
-- [ ] `run_random_search.py --budget {10,25} --seed N` uses a subclass that overrides only `_search` as item 21 describes, passes no language model, and writes its result file
-- [ ] `--budget 10 --seed 0` runs end to end locally, and running it twice gives the same test accuracy
+- [x] The shared task matches the fixed parameters of item 19; the data seed is 0 for every run, and the run seed sets only the network's initialization and the random search
+- [x] `run_random_search.py --budget {10,25} --seed N` uses a subclass that overrides only `_search` as item 21 describes, passes no language model, and writes its result file
+- [x] `--budget 10 --seed 0` runs end to end locally, and running it twice gives the same test accuracy
 
 ## Notes from ticket 11 (2026-12-06)
 

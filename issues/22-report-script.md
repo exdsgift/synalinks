@@ -13,3 +13,7 @@
 - [ ] Snippets containing `grad`, `lstsq`, `optimize`, `fit(` or `epoch` are listed per trajectory
 - [ ] Optional conditions (budget 10, backprop) may be missing without an error
 - [ ] One runnable check on synthetic result files covers the verdict both ways and the snippet flagging
+
+## Notes from ticket 18 (2026-12-06)
+
+- Result files hold `test_accuracy` and `wall_seconds` (names chosen in ticket 18); the RLM files add tokens, `cost` and the model id (ticket 19).
