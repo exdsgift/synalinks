@@ -194,3 +194,24 @@ class ModuleTest(testing.TestCase):
         await outer(Query(query="b").to_json_data_model())
         self.assertEqual(outer.symbolic_calls, 1)
         self.assertEqual(outer.concrete_calls, 2)
+
+    async def test_custom_build_receives_a_single_input(self):
+        """A custom `build` is called with the data model of a one-input call."""
+
+        class Query(backend.DataModel):
+            query: str
+
+        class Recorder(modules.Module):
+            async def build(self, inputs):
+                self.fields = tuple(inputs.get_schema()["properties"])
+
+            async def call(self, inputs):
+                return inputs
+
+            async def compute_output_spec(self, inputs):
+                return inputs
+
+        recorder = Recorder()
+        await recorder(modules.Input(data_model=Query))
+        self.assertTrue(recorder.built)
+        self.assertEqual(recorder.fields, ("query",))
