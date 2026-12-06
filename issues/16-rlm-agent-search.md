@@ -6,16 +6,16 @@
 
 **Blocked by:** 10 (Count the optimizer's LMs in operational metrics), 15 (WeightSpaceProgrammer core behind the `_search` seam)
 
-**Status:** ready-for-agent
+**Status:** done (branch `claude/t16-rlm-agent-218a4c`, merge of `main` `293621e6`, commits `d8acb16b` and `d2e184d1`; reviewed by the master on 2026-12-07; not yet merged into `feat/neural-network`)
 
-- [ ] `scripted_agent` helper as in item 16, with `usage` on every response
-- [ ] Agent inputs hold no data rows and no labels, and list the output fields with their allowed values in output-index order
-- [ ] `WSP_INSTRUCTIONS` is appended to the RLM's default instructions and covers every point of item 14
-- [ ] The agent is built on the first `_search`; each proposal gets a new sandbox with the NumPy backend set, closed in `finally`
-- [ ] `agent_turns` (closing call included) and `code_executions` match the script; `last_trajectory` holds the messages; an agent call that raises logs a warning, clears the trajectory and falls back
-- [ ] A stored id written by the closing call is assigned; an unknown one falls back
-- [ ] Sandbox: a REPL variable and a file from proposal 1 are invisible in proposal 2; a file in the test's `tmp_path` cannot be read
-- [ ] CUJ 2 on XOR: the variable changed, the candidate population grew, the logs hold the reward and the five counters, `OptimizerTotalTokens` is above zero. CUJ 4: no `submit` and an unknown closing id assign the best evaluated candidate
+- [x] `scripted_agent` helper as in item 16, with `usage` on every response
+- [x] Agent inputs hold no data rows and no labels, and list the output fields with their allowed values in output-index order
+- [x] `WSP_INSTRUCTIONS` is appended to the RLM's default instructions and covers every point of item 14
+- [x] The agent is built on the first `_search`; each proposal gets a new sandbox with the NumPy backend set, closed in `finally`
+- [x] `agent_turns` (closing call included) and `code_executions` match the script; `last_trajectory` holds the messages; an agent call that raises logs a warning, clears the trajectory and falls back
+- [x] A stored id written by the closing call is assigned; an unknown one falls back
+- [x] Sandbox: a REPL variable and a file from proposal 1 are invisible in proposal 2; a file in the test's `tmp_path` cannot be read
+- [x] CUJ 2 on XOR: the variable changed, the candidate population grew, the logs hold the reward and the five counters, `OptimizerTotalTokens` is above zero. CUJ 4: no `submit` and an unknown closing id assign the best evaluated candidate
 
 ## Notes from ticket 11 (2026-12-06)
 
