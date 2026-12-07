@@ -197,6 +197,11 @@ def _labels(schema):
     return None
 
 
+def _target_key(target):
+    """The JSON of a target, as the key of its class."""
+    return json.dumps(target.get_json(), sort_keys=True, default=str)
+
+
 def _content(variable):
     return {key: variable.get(key) for key in CONTENT_KEYS}
 
@@ -353,9 +358,6 @@ class WeightSpaceProgrammer(Optimizer):
             (dict): The `reward`, and the `reward_by_class` of a classification,
                 or `{"error": ...}`.
         """
-        # Imported here: the trainer imports the optimizers.
-        from synalinks.src.trainers.trainer import _target_key
-
         state = self._proposal
         candidate = state.candidates.get(candidate_id)
         if candidate is None:

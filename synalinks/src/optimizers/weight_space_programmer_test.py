@@ -749,7 +749,7 @@ def _codes(trajectory):
 def _printed(optimizer):
     """What each snippet of the last proposal printed."""
     return [
-        message["content"]["stdout"]
+        json.loads(message["content"])["stdout"]
         for message in optimizer.last_trajectory
         if message["role"] == "tool"
     ]
@@ -828,8 +828,9 @@ class WeightSpaceProgrammerAgentTest(testing.TestCase):
         )
 
         tool_message, _ = [m for m in optimizer.last_trajectory if m["role"] == "tool"]
-        self.assertNotIn("label", tool_message["content"]["stdout"])
-        self.assertIn("error", tool_message["content"])
+        content = json.loads(tool_message["content"])
+        self.assertNotIn("label", content["stdout"])
+        self.assertIn("error", content)
 
     async def test_a_stored_id_written_by_the_closing_call_is_assigned(self):
         optimizer = _agent(max_iterations=1)
