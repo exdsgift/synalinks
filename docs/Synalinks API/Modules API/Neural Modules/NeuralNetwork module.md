@@ -1,2 +1,2 @@
 
-::: synalinks.src.modules.neural.neural_network
+::: synalinks.src.modules.neural_networks.neural_network

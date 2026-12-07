@@ -14,9 +14,9 @@ import synalinks
 from synalinks.src import testing
 from synalinks.src.backend import DataModel
 from synalinks.src.modules.core.input_module import Input
-from synalinks.src.modules.neural import keras_adapter
-from synalinks.src.modules.neural.neural_network import KerasNetwork
-from synalinks.src.modules.neural.neural_network import NeuralNetwork
+from synalinks.src.modules.neural_networks import keras_adapter
+from synalinks.src.modules.neural_networks.neural_network import KerasNetwork
+from synalinks.src.modules.neural_networks.neural_network import NeuralNetwork
 from synalinks.src.programs.program import Program
 
 # Skip guard: Keras, jax and scipy come with the optional `synalinks[neural]` extra.

@@ -13,8 +13,8 @@ import pytest
 from absl.testing import parameterized
 
 from synalinks.src import testing
-from synalinks.src.modules.neural import keras_adapter
-from synalinks.src.modules.neural.keras_adapter import InvalidNetworkError
+from synalinks.src.modules.neural_networks import keras_adapter
+from synalinks.src.modules.neural_networks.keras_adapter import InvalidNetworkError
 
 # Skip guard: Keras, jax and scipy come with the optional `synalinks[neural]` extra.
 # Keras binds its backend when it is imported, so the environment is restored right

@@ -21,9 +21,9 @@ from synalinks.src.modules.agents.rlm_agent import RecursiveLanguageModelAgent
 from synalinks.src.modules.agents.rlm_agent import get_default_instructions
 from synalinks.src.modules.core.tool import Tool
 from synalinks.src.modules.decision_models.decision_model import _resolve_ref
-from synalinks.src.modules.neural import keras_adapter
-from synalinks.src.modules.neural.neural_network import KerasNetwork
-from synalinks.src.modules.neural.neural_network import WeightRecord
+from synalinks.src.modules.neural_networks import keras_adapter
+from synalinks.src.modules.neural_networks.neural_network import KerasNetwork
+from synalinks.src.modules.neural_networks.neural_network import WeightRecord
 from synalinks.src.optimizers.optimizer import Optimizer
 from synalinks.src.sandboxes.mirage_sandbox import MirageSandbox
 from synalinks.src.saving import serialization_lib

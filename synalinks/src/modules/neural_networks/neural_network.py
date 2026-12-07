@@ -10,7 +10,7 @@ from synalinks.src.backend import SymbolicDataModel
 from synalinks.src.backend import Trainable
 from synalinks.src.modules.decision_models.decision_model import _resolve_ref
 from synalinks.src.modules.module import Module
-from synalinks.src.modules.neural import keras_adapter
+from synalinks.src.modules.neural_networks import keras_adapter
 
 
 class WeightRecord(DataModel):

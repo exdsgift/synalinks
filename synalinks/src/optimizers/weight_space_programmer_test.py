@@ -19,8 +19,8 @@ from synalinks.src.metrics.lm_metrics import OptimizerTotalTokens
 from synalinks.src.modules.agents.rlm_agent import RecursiveLanguageModelAgent
 from synalinks.src.modules.core.input_module import Input
 from synalinks.src.modules.language_models import LanguageModel
-from synalinks.src.modules.neural import keras_adapter
-from synalinks.src.modules.neural.neural_network import NeuralNetwork
+from synalinks.src.modules.neural_networks import keras_adapter
+from synalinks.src.modules.neural_networks.neural_network import NeuralNetwork
 from synalinks.src.optimizers.weight_space_programmer import WSP_INSTRUCTIONS
 from synalinks.src.optimizers.weight_space_programmer import WeightSpaceProgrammer
 from synalinks.src.programs.program import Program
