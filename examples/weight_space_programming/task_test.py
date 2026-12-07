@@ -18,6 +18,15 @@ class TaskTest(testing.TestCase):
         self.assertEqual(task.starting_network(0).count_params(), 42)
         self.assertEqual(task.starting_network(0, hidden=1).count_params(), 7)
 
+    def test_the_start_widths_of_the_capacity_table_have_its_parameter_counts(self):
+        os.environ.setdefault("KERAS_BACKEND", "numpy")
+
+        counts = {
+            h: task.starting_network(0, hidden=h).count_params() for h in (1, 2, 3, 4, 8)
+        }
+
+        self.assertEqual(counts, {1: 7, 2: 12, 3: 17, 4: 22, 8: 42})
+
     def test_a_network_size_is_its_parameter_count_and_its_layer_widths(self):
         weights = records((2, 8), (8,), (8, 2), (2,))
 

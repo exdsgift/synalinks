@@ -121,6 +121,18 @@ class ReportTest(testing.TestCase):
         self.assertIn("| LM, 1 hidden unit, budget 25 | s1 | 1, 2 | 7 → 7 |", text)
         self.assertNotIn("| LM, budget 25 | s0 | 4, 2 |", text)
 
+    def test_backprop_at_other_widths_is_listed_and_gives_no_growth_verdict(self):
+        widths = dict(
+            backprop_h2=[0.75] * 3, backprop_h3=[0.96] * 3, backprop_h4=[0.96] * 3
+        )
+
+        text = self._report(**widths, **CRITERION_RUNS)
+
+        self.assertIn("| Backprop, 2 hidden units | 3 | 0.750 ± 0.000 |", text)
+        self.assertIn("| Backprop, 3 hidden units | 3 | 0.960 ± 0.000 |", text)
+        self.assertIn("| Backprop, 4 hidden units | 3 | 0.960 ± 0.000 |", text)
+        self.assertNotIn("Growth", text)
+
     def test_growth_is_left_out_of_a_report_without_growth_runs(self):
         text = self._report(**CRITERION_RUNS)
 

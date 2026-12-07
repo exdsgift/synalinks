@@ -33,6 +33,10 @@ CONDITIONS = {
     "rlm_h1_b25": "LM, 1 hidden unit, budget 25",
     "random_h1_b25": "Random search, 1 hidden unit, budget 25",
     "backprop_h1": "Backprop, 1 hidden unit",
+    # The capacity of the start: backprop at the widths between it and the default.
+    "backprop_h2": "Backprop, 2 hidden units",
+    "backprop_h3": "Backprop, 3 hidden units",
+    "backprop_h4": "Backprop, 4 hidden units",
 }
 COLORS = {"rlm": "#257de0", "random": "#f47230", "backprop": "#00b894"}  # by family
 SEEDS = 3  # per condition of the criterion
@@ -264,7 +268,13 @@ def plot_accuracy(runs, path):
         ax.bar(x, mean(values), width=0.5, color=color, alpha=0.35)
         spread = [x + 0.12 * (i - (len(values) - 1) / 2) for i in range(len(values))]
         ax.scatter(spread, values, s=60, color=color, edgecolor="white", zorder=3)
-    ax.set_xticks(range(len(runs)), [CONDITIONS[key].replace(", ", "\n") for key in runs])
+    ax.set_xticks(
+        range(len(runs)),
+        [
+            CONDITIONS[key].replace(", ", "\n").replace("search", "\nsearch")
+            for key in runs
+        ],
+    )
     ax.set_ylim(0, 1)
     save(fig, path)
 

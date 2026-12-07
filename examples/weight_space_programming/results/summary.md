@@ -15,6 +15,9 @@
 | LM, 1 hidden unit, budget 25 | 3 | 0.656 ± 0.054 | s0 0.718, s1 0.626, s2 0.624 |
 | Random search, 1 hidden unit, budget 25 | 3 | 0.583 ± 0.053 | s0 0.522, s1 0.610, s2 0.616 |
 | Backprop, 1 hidden unit | 3 | 0.617 ± 0.002 | s0 0.618, s1 0.617, s2 0.615 |
+| Backprop, 2 hidden units | 3 | 0.757 ± 0.005 | s0 0.756, s1 0.752, s2 0.762 |
+| Backprop, 3 hidden units | 3 | 0.935 ± 0.018 | s0 0.938, s1 0.952, s2 0.916 |
+| Backprop, 4 hidden units | 3 | 0.958 ± 0.001 | s0 0.959, s1 0.957, s2 0.959 |
 
 The standard deviation is the sample one (ddof = 1).
 

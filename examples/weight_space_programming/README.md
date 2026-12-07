@@ -297,20 +297,21 @@ keras.Sequential(
 
 It has 7 parameters, and `max_params` stays 1,000. With one ReLU unit both logits depend
 on the input only through one projection `w·x + b`, so the network can only cut the
-plane with a line, and no line separates two concentric rings. The committed backprop
-runs on this start (`results/backprop_h1_s*.json`) are its ceiling. A one-off sweep of
-backprop over the hidden width (best of 5 initializations at 2 rates, chosen on the
-validation split; the script is not part of this example) gave these test accuracies:
+plane with a line, and no line separates two concentric rings. The ceiling of this start
+is backprop on it. `run_backprop.py --hidden N` runs the protocol above for a start of
+`N` hidden units, 3 seeds each, and the files are in `results/`:
 
-| Hidden units | 0 | 1 | 2 | 3 | 4 | 8 |
-| --- | --- | --- | --- | --- | --- | --- |
-| Parameters | 6 | 7 | 12 | 17 | 22 | 42 |
-| Test accuracy | 0.519 | 0.632 | 0.757 | 0.958 | 0.962 | 0.967 |
+| Hidden units | 1 | 2 | 3 | 4 | 8 |
+| --- | --- | --- | --- | --- | --- |
+| Parameters | 7 | 12 | 17 | 22 | 42 |
+| Test accuracy, mean ± std | 0.617 ± 0.002 | 0.757 ± 0.005 | 0.935 ± 0.018 | 0.958 ± 0.001 | 0.970 ± 0.002 |
+| Per seed | 0.618, 0.617, 0.615 | 0.756, 0.752, 0.762 | 0.938, 0.952, 0.916 | 0.959, 0.957, 0.959 | 0.972, 0.970, 0.969 |
 
-Three units are enough to reach the rings. The agent may reach them by any change of the
-architecture: widening the layer, adding a layer, or writing a new network. Nothing
-requires the change to preserve what the start computes (Net2Net), and the agent never
-uses the start's weights anyway.
+The 8-unit column is the `Backprop` row of the results below. Backprop needs 3 to 4 units
+to reach the rings. The agent may reach them by any change of the architecture:
+widening the layer, adding a layer, or writing a new network. Nothing requires the change
+to preserve what the start computes (Net2Net), and the agent never uses the start's
+weights anyway.
 
 The conditions, 3 seeds each, all on this start (`--hidden 1`, which tags the result
 files `_h1`): the LM at budget 25, random search with 25 evaluations (which perturbs the
@@ -356,7 +357,7 @@ The three runs cost $0.64 together.
 What the agent did:
 - None of the three used Net2Net. Each rewrote the list of layers of the architecture and
   wrote new weights from scratch, never copying the start's unit. No network is wider
-  than 4 units, and none found the ring, which backprop reaches with 3 units.
+  than 4 units, and none found the ring, which backprop reaches with 3 to 4 units.
 - **Seed 0 (0.718).** Its first probes dropped the hidden layer to test linear rules. It
   then wrote networks of 2 to 4 units: quadrant and wedge rules, and diamonds
   `|x0| + |x1|` inside and outside thresholds 0.5 to 1.2. It submitted a 3-unit network,
@@ -411,7 +412,7 @@ The extras add these runs:
 ```bash
 for s in 0 1 2; do uv run python run_random_search.py --budget 50 --seed $s; done
 for s in 0 1 2; do uv run python run_random_search.py --budget 25 --seed $s --hidden 1; done
-for s in 0 1 2; do uv run python run_backprop.py --seed $s --hidden 1; done
+for h in 1 2 3 4; do for s in 0 1 2; do uv run python run_backprop.py --seed $s --hidden $h; done; done
 ```
 
 The LM runs need `OPENAI_API_KEY`. `run_rlm.py` reads the key variable of the model's
