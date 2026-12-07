@@ -21,3 +21,10 @@
 - Check that the pilot's `cost` is above 0: litellm takes the cost OpenRouter reports (`usage: {include: true}`), and a `:free` model or a missing `usage.cost` gives 0, which the cap would not see.
 - If the pilot's settings (model, `timeout`) are kept for the full set, its file stands as that budget and seed's run. Otherwise rename it to `rlm_pilot_b<B>_s<S>.json`: the `rlm_` prefix keeps its cost in the cap, and `report.py` skips `rlm_pilot_*` (ticket 22).
 - The `uv sync --extra neural` in Docker takes 10 to 40 minutes on this network; reuse a named venv volume.
+
+## Decisions with the user (2026-12-07)
+
+- Model pair, chosen by the user from the OpenRouter catalogue of 2026-12-07: cheap `openrouter/anthropic/claude-haiku-5.5` ($0.10 / $0.50 per M tokens in / out), strong `openrouter/anthropic/claude-sonnet-5.5` ($2 / $10). Same family, so the pilot's token counts price the strong model without a tokenizer gap.
+- Cap: €30 at the ECB reference rate of 2026-12-04, 1 EUR = 1.0801 USD, so `--cap-usd 32.40`.
+- Worst-case estimate before the pilot (31 calls, about 0.85M tokens in and 0.1M out per run): $0.14 per cheap run, $2.70 per strong run, about $16 for the 6 strong runs and $24 with budget 10.
+- The key lives in `~/.config/synalinks-wsp/openrouter.env` (mode 600, outside the repo), passed to Docker with `--env-file`; nobody reads or prints it.
