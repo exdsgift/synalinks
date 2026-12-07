@@ -9,5 +9,19 @@
     "0.003": 0.625,
     "0.01": 0.625
   },
-  "wall_seconds": 8.484617450000314
+  "test_scores": {
+    "0.001": {
+      "test_accuracy": 0.625,
+      "test_balanced_accuracy": 0.5
+    },
+    "0.003": {
+      "test_accuracy": 0.625,
+      "test_balanced_accuracy": 0.5
+    },
+    "0.01": {
+      "test_accuracy": 0.625,
+      "test_balanced_accuracy": 0.5
+    }
+  },
+  "wall_seconds": 5.477650833999974
 }

@@ -29,8 +29,27 @@ The standard deviation is the sample one (ddof = 1). The `Decision` ran once.
 | WSP, budget 25, N = 256 | 0.00 | 1.8 | 0.2696 | 202 |
 | Backprop, N = 16 | 0.00 | n/a | 0.0000 | 6 |
 | Backprop, N = 64 | 0.00 | n/a | 0.0000 | 5 |
-| Backprop, N = 256 | 0.00 | n/a | 0.0000 | 7 |
-| Backprop, N = 369 | 0.00 | n/a | 0.0000 | 9 |
+| Backprop, N = 256 | 0.00 | n/a | 0.0000 | 5 |
+| Backprop, N = 369 | 0.00 | n/a | 0.0000 | 6 |
+
+## Backprop learning rates
+
+The best validation accuracy chooses the rate, and a tie goes to the lowest rate.
+
+| Condition | Seed | Chosen rate | Validation accuracy at 0.001 / 0.003 / 0.01 | Test accuracy at 0.001 / 0.003 / 0.01 | Tie on validation |
+| --- | --- | --- | --- | --- | --- |
+| Backprop, N = 16 | 0 | 0.001 | 0.625 / 0.625 / 0.625 | 0.625 / 0.625 / 0.625 | tie between 0.001, 0.003, 0.01 |
+| Backprop, N = 16 | 1 | 0.003 | 0.625 / 0.750 / 0.750 | 0.855 / 0.880 / 0.890 | tie between 0.003, 0.01 |
+| Backprop, N = 16 | 2 | 0.001 | 0.750 / 0.750 / 0.750 | 0.660 / 0.690 / 0.685 | tie between 0.001, 0.003, 0.01 |
+| Backprop, N = 64 | 0 | 0.001 | 0.906 / 0.906 / 0.906 | 0.875 / 0.880 / 0.880 | tie between 0.001, 0.003, 0.01 |
+| Backprop, N = 64 | 1 | 0.01 | 0.875 / 0.875 / 0.906 | 0.925 / 0.930 / 0.920 | no |
+| Backprop, N = 64 | 2 | 0.003 | 0.750 / 0.781 / 0.781 | 0.840 / 0.865 / 0.890 | tie between 0.003, 0.01 |
+| Backprop, N = 256 | 0 | 0.01 | 0.812 / 0.820 / 0.828 | 0.880 / 0.885 / 0.900 | no |
+| Backprop, N = 256 | 1 | 0.01 | 0.906 / 0.906 / 0.938 | 0.910 / 0.920 / 0.945 | no |
+| Backprop, N = 256 | 2 | 0.01 | 0.828 / 0.852 / 0.891 | 0.835 / 0.875 / 0.895 | no |
+| Backprop, N = 369 | 0 | 0.01 | 0.908 / 0.908 / 0.946 | 0.875 / 0.875 / 0.915 | no |
+| Backprop, N = 369 | 1 | 0.01 | 0.908 / 0.903 / 0.919 | 0.920 / 0.930 / 0.930 | no |
+| Backprop, N = 369 | 2 | 0.01 | 0.816 / 0.876 / 0.881 | 0.830 / 0.895 / 0.900 | no |
 
 ## Verdict
 
