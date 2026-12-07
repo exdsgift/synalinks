@@ -54,7 +54,7 @@ Tickets 10-24 in [issues/](issues/), one file each, with **Lands in** (pull requ
 ## Not yet specified
 
 - The loader fix for dict-valued variable fields, as its own small PR, if implementation hits it.
-- Small upstream core fixes found in ticket 13: `Module._maybe_build` with a single input (fixed in commit `b8c500b0`, which can go upstream on its own) and `Module.get_build_config` losing the input schema (worked around in `NeuralNetwork`). From ticket 18: `Trainer.fit` (validation) and `Trainer.evaluate` average batch means, so a short last batch weighs as much as a full one (worked around with one batch per split).
+- Small upstream core fixes found in ticket 13: `Module._maybe_build` with a single input (fixed in commit `b8c500b0`, which can go upstream on its own) and `Module.get_build_config` losing the input schema (worked around in `NeuralNetwork`). From ticket 18: `Trainer.fit` (validation) and `Trainer.evaluate` average batch means, so a short last batch weighs as much as a full one (worked around with one batch per split). From the OMEGA probe (2026-12-07): `omega.py` masks a variable recursively, which empties nested records such as a `KerasNetwork`'s weights. Decided 2026-12-07: after PR #3 merges, each goes upstream as its own small PR, one worker each, like SynaLinks/synalinks#496 (the `_maybe_build` fix).
 
 ## Out of scope
 

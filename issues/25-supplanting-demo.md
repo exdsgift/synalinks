@@ -4,7 +4,7 @@
 
 **Type:** grilling (HITL), with `mattpocock-skills:grilling` and `mattpocock-skills:domain-modeling`.
 
-**Status:** in progress (grilling, started 2026-12-07)
+**Status:** runs done, in review (2026-12-07)
 
 ## Answer so far
 
@@ -54,3 +54,12 @@ Mechanical choices, by the master:
 - **Output:** a `Diagnosis` data model with `label: Literal["malignant", "benign"]`.
 - **Cost cap:** the €30 cap ($32.40) is shared with `examples/weight_space_programming/`, so the demo's cap check also counts the costs recorded there, plus the $1.90 spent outside both `results/` folders.
 - **Latency:** wall time per prediction on the host, for the network (NumPy backend) and for the `Decision` (one LM call).
+
+After the runs (2026-12-07, decided by the user on the master's recommendations):
+- **Result:** criterion met on `openai/gpt-5.5` ($5.14 including the excluded run): WSP b25 beats backprop by +0.085 at N = 16 and +0.018 at N = 64, and is −0.040 from the `Decision` at N = 64.
+- **Excluded run:** `rlm_b25_n256_s0` loaded the dataset from scikit-learn inside the sandbox. It was moved to `results/excluded/` (its cost still counts) and redone in a venv without scikit-learn; the network and the CSV are unreachable from the sandbox.
+- **Memorization:** stated as a limit only. Some trajectories quote the true class means, though none at N = 16 or 64. Renaming the fields would not separate meaning from memory; that needs a dataset the model cannot have seen, which is a new design, not planned before the deadline.
+- **`FieldSpec` without descriptions:** not changed now, because it would change the agent's prompt and the delivered runs. The demo passes the descriptions in the network's `description`; this goes in the root README's departures.
+- **Imports in the sandbox:** not restricted now; stated in the README. The demo runs in a venv without scikit-learn. An import allowlist in the sandbox is future work.
+- **OMEGA baseline:** not done. It needs a library fix, and it sees labelled rows while our agent does not.
+- **PRs:** both worker branches go to `feat/neural-network` while PR #3 is open, and are merged with a merge commit, so the link to the criterion commit stays valid.
