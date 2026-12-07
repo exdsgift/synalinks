@@ -19,7 +19,7 @@ Fixed before any run.
 
 | What | Setting |
 | --- | --- |
-| Data | Breast Cancer Wisconsin (Diagnostic), the 10 "mean" features, raw values: 569 rows, 212 malignant and 357 benign. Each field's description gives its documented range, from the dataset documentation and not from the rows. |
+| Data | Breast Cancer Wisconsin (Diagnostic), the 10 "mean" features, raw values: 569 rows, 212 malignant and 357 benign. Each field's description gives its documented range: its minimum and maximum over all 569 rows, test rows included, with no label. |
 | Shared data models | One `Features` data model for the `Decision` and the network, and the output `Diagnosis` with `label: Literal["malignant", "benign"]`. |
 | Test set | 200 rows, stratified (75 malignant, 125 benign), drawn once with data seed 0 and the same for every condition. |
 | Labelled rows | N ∈ {16, 64, 256}, drawn for each seed from the other 369 rows: N/2 form the training batch (what `evaluate` scores) and N/2 the validation batch (which decides what survives). |
@@ -35,7 +35,8 @@ The conditions:
    times on the training batch.
 4. **Backprop on the same N rows.** Adam on the starting network, at the learning rate
    with the best validation accuracy.
-5. **Backprop on all 369 rows.** The ceiling.
+5. **Backprop on all 369 rows.** Every labelled row there is: 184 to train and 185 to
+   choose the learning rate, with no retraining on all 369 afterwards.
 
 Each condition reports its test accuracy and balanced accuracy, its cost per 1,000
 predictions, its wall time per prediction and its one-off training cost. The README shows
@@ -60,8 +61,9 @@ Both read the same ten fields, with the same description for each, taken from th
 documentation: what the field measures, its documented minimum and maximum, and its unit.
 The UCI page states no unit for any field, so the descriptions say "Unit not stated", or
 that the field has none when its formula makes it a ratio. The ranges are the "Min" and
-"Max" of the summary table of scikit-learn's `DESCR`, which rounds them to three
-decimals: they are not computed from the rows.
+"Max" of the summary table of scikit-learn's `DESCR`, rounded to three decimals. They
+are taken over all 569 rows, test rows included: the agent and the `Decision` see the
+extremes of the test features, never a test label.
 
 - **The agent** gets the field names and types, and the network's description, which holds
   the field descriptions: the agent's `FieldSpec` carries no description of its own. The
@@ -108,8 +110,10 @@ UCI page.
 
 Every condition ran on commit `c7c2de17`, with `openai/gpt-5.5` for the agent and for the
 `Decision`, except one run that was redone on commit `5d58998a` (see
-[The excluded run](#the-excluded-run)). The later commits change only `guards.py`,
-`report.py`, their tests, this README and `results/`. The files are in
+[The excluded run](#the-excluded-run)). The later commits change the guards, the report,
+this README and `results/`, and none changes a number of a language model run. The
+backprop runs were repeated on commit `0cf02e03`, which records every learning rate:
+the 12 runs have the same chosen rate, validation accuracy and test accuracy. The files are in
 [`results/`](results/): one JSON per run, the agent's messages in `results/trajectories/`,
 the network each run ends with in `results/networks/`, and
 [`results/summary.md`](results/summary.md), which `report.py` writes.
@@ -142,15 +146,46 @@ What the numbers say, and do not say:
 - **The network keeps up with the `Decision`, within 4 points.** At N = 64, budget 25
   scores 0.905 against the `Decision`'s 0.945.
 - **The domain prior does the work, the evaluations do not.** Budget 0 scores 0.922 at
-  N = 64, above budget 25 (0.905). With no score and no labelled row to look at, the agent
-  wrote a good rule from the field descriptions alone, or from what it remembers of this
-  public dataset (see the limits). Evaluating candidates on 32 training rows did not
-  improve it.
-- **The gap at N = 16 is one seed.** The +0.085 comes from seed 2, where backprop reaches
-  0.660 and the agent 0.905. Seed 1 is a tie (0.880 against 0.890), and seed 0 is 0.625
-  for both (see below).
+  N = 64, above budget 25 (0.905). The budget 0 agent may not score a candidate and sees
+  no row. It sees one number about the data: `parent_reward`, the score of the random
+  starting network on the 32 training rows (0.19, 0.53 and 0.34 for the three seeds). It
+  wrote a good rule from the field descriptions, or from what it remembers of this public
+  dataset (see the limits). Evaluating candidates on the 32 training rows did not improve
+  it.
+- **The gap at N = 16 is one seed, and a tie-break.** The +0.085 comes from seed 2, where
+  backprop reaches 0.660 and the agent 0.905, and where the three learning rates of
+  backprop tie on validation (see [below](#backprops-learning-rate-rests-on-ties)). Seed 1
+  is a tie (0.880 against 0.890), and seed 0 is 0.625 for both.
+- **More rows do not take backprop past the agent.** With every labelled row there is
+  (184 to train, 185 to choose the rate), backprop scores 0.915, below the budget 0 agent
+  (0.922) and the `Decision` (0.945).
 - **The gaps of the criterion are small.** +0.018 at N = 64 is about 4 of the 200 test
   rows, with a standard deviation of 0.018 to 0.029 on each side.
+
+### Backprop's learning rate rests on ties
+
+Backprop trains at three learning rates and keeps the one with the best validation
+accuracy; a tie goes to the lowest rate. The rule was fixed before the language model
+runs and stays. With 8 to 32 validation rows, ties are common: at N = 16 and N = 64, five
+of the six runs tie for the best rate, three of them between all three rates, where the
+rule picks 0.001 without any evidence. At N = 256 and N = 369 no run ties. The result
+files hold the validation and the test accuracy of every rate, and
+[`results/summary.md`](results/summary.md) lists them. What the tie-breaks chose, as test
+accuracy:
+- N = 16, seed 0: the three rates tie and all score 0.625 (a constant "benign").
+- N = 16, seed 1: 0.003 and 0.01 tie. The rule took 0.003 (0.880); 0.01 gives 0.890.
+- N = 16, seed 2: the three rates tie. The rule took 0.001 (0.660); the others give 0.690
+  and 0.685. This is the seed that carries the +0.085.
+- N = 64, seed 0: the three rates tie. The rule took 0.001 (0.875); the others give 0.880
+  and 0.880.
+- N = 64, seed 2: 0.003 and 0.01 tie. The rule took 0.003 (0.865); 0.01 gives 0.890.
+
+If each tie had gone to the best of its tied rates on the test set, which no rule can do,
+backprop would score 0.735 at N = 16 and 0.897 at N = 64 on average, and the gaps of the
+criterion would be +0.072 and +0.008. With the best of the three rates on the test set for
+every run, backprop scores 0.735 and 0.900, and the gaps are +0.072 and +0.005. The
+criterion is met in each case, but at N = 64 the margin is then one test row on average,
+and the verdict there rests on the rule of ties as much as on the agent.
 
 ### Cost and latency
 
@@ -161,12 +196,12 @@ What the numbers say, and do not say:
 | WSP, budget 25, N = 16 | 0.00 | 2.5 | 0.0671 | 49 |
 | WSP, budget 25, N = 64 | 0.00 | 2.4 | 0.2140 | 150 |
 | WSP, budget 25, N = 256 | 0.00 | 1.8 | 0.2696 | 202 |
-| Backprop, any N | 0.00 | n/a | 0.0000 | 5 to 9 |
+| Backprop, any N | 0.00 | n/a | 0.0000 | 5 to 6 |
 
-- **A prediction.** The `Decision` costs $0.014 and 7.5 s, the network nothing and 2 to
-  3 ms: a call of the program on the NumPy backend, JSON in and out. The `Decision`'s
+- **A prediction.** The `Decision` costs $0.014 and 7.5 s, the network nothing and 1.7 to
+  3.2 ms (the mean of a run): a call of the program on the NumPy backend, JSON in and out. The `Decision`'s
   latency is that of a call with 8 in flight at once.
-- **The training.** A budget 25 run costs $0.07 to $0.36. At N = 64, $0.21 on average buys
+- **The training.** A budget 25 run costs $0.06 to $0.36. At N = 64, $0.21 on average buys
   a network that costs nothing to run, and the `Decision` costs that much after about 15
   predictions.
 - **The whole experiment** used $5.14: $2.80 for the `Decision` (166k prompt and 66k
@@ -181,7 +216,7 @@ ReLU units around a threshold. Malignant is output unit 0.
   the fractal dimension), and answered "malignant" when it is above a threshold. Every
   weight is positive: bigger and more irregular nuclei push toward malignant. The terms
   are of the same order across the documented ranges of the fields, and the threshold is
-  about half of their sum. This is the prior at work, with no score to look at. Seed 0
+  about half of their sum. This is the prior at work, with no candidate to score. Seed 0
   writes "raw WDBC mean measurements" in a comment, and seed 1 "the Wisconsin breast-cancer
   data" and a threshold "midway between known benign and malignant class means": the
   description names neither.
@@ -220,24 +255,46 @@ check keeps counting its cost.
 
 The same run was redone, with the same model, seed and data, in an environment where
 scikit-learn is not installed. It is the N = 256 seed 0 run of the table, and it cost $0.24.
-The environment is the one of [Rerun](#rerun), with the `neural` extra installed without
-scikit-learn, in a volume of its own. From the repository root:
+The environment is the one of [Rerun](#rerun) with the `neural` extra installed without
+scikit-learn, in a Docker volume of its own. From the repository root:
 
 ```bash
-docker run --rm -it --privileged --env OPENAI_API_KEY -v "$PWD":/work -w /work -v wsp-nosk-venv:/opt/venv -e UV_PROJECT_ENVIRONMENT=/opt/venv python:3.13 bash -c "apt-get update && apt-get install -y fuse3 && pip install uv && uv sync --extra neural --no-install-package scikit-learn && cd examples/supplanting_decision && bash"
+docker run --rm -it --privileged --env OPENAI_API_KEY -v "$PWD":/work -w /work -v supplanting-nosk-venv:/opt/venv -e UV_PROJECT_ENVIRONMENT=/opt/venv python:3.13 bash -c 'apt-get update && apt-get install -y fuse3 && pip install uv && uv sync --extra neural --no-install-package scikit-learn && export PATH=/opt/venv/bin:$PATH && cd examples/supplanting_decision && exec bash'
 ```
 
 and then, in that shell:
 
 ```bash
+python sandbox_check.py
 python run_rlm.py --budget 25 --n 256 --seed 0 --model openai/gpt-5.5 --projected-cost 1.00 --cap-usd 32.40
 ```
 
-It was checked before the run, from inside the sandbox, with a scripted agent: `import
-sklearn` raises `ModuleNotFoundError`, a connection to an address and the lookup of
-`archive.ics.uci.edu` both fail ("Network is unreachable", "Temporary failure in name
-resolution"), and the CSV is not visible. The other 11 runs of the table ran with
-scikit-learn installed, and none of them imported it.
+[`sandbox_check.py`](sandbox_check.py) runs the real sandbox with a scripted agent, which
+calls no language model and costs nothing. Its one snippet looks for a way to the data and
+prints one line per way, `OK` or `LEAK`; the script exits with 1 on a `LEAK`, or if
+the snippet did not finish. Its output in that environment, with exit code 0:
+
+```text
+OK import sklearn: ModuleNotFoundError("No module named 'sklearn'")
+OK connect to 1.1.1.1:443: OSError(101, 'Network is unreachable')
+OK resolve archive.ics.uci.edu: gaierror(-3, 'Temporary failure in name resolution')
+OK see breast_cancer.csv: no such file
+OK see /work/examples/supplanting_decision/breast_cancer.csv: no such file
+DONE
+```
+
+In the environment of [Rerun](#rerun), where scikit-learn is installed, the first line is
+`LEAK import sklearn: importable, version 1.9.1` and the exit code is 1. The network and
+the file checks print `OK` there too: the sandbox has no network and does not see the
+repository. This holds for the Linux container; on another system, run the script there.
+
+Before the rerun, the same checks ran from a scratch version of this script, which also
+tried to connect to `pypi.org` and to fetch the UCI file over HTTP, and every one failed.
+The script above is that probe, kept in the folder and run again on the commit that holds
+it.
+
+The other 11 runs of the table ran with scikit-learn installed, and none of them imported
+it.
 
 ### Snippets flagged for manual review
 
@@ -255,6 +312,9 @@ training of a network: the agent writes weights from rules and evaluates them.
   show no such trace, but the experiment cannot tell reading the field descriptions from
   remembering the dataset. A dataset the model cannot have seen, or fields with their
   names and descriptions hidden, would.
+- **Backprop's rate is a tie-break at N ≤ 64.** See
+  [above](#backprops-learning-rate-rests-on-ties): the gap at N = 64 is +0.018 with the
+  rule and +0.005 against the best rate.
 - **The test set is small.** 200 rows: one accuracy near 0.9 has a standard error of
   about 0.02, and the criterion's margin to the `Decision` is 0.05. Three seeds are few,
   and the runs at N = 16 span 0.625 to 0.905.
@@ -308,10 +368,13 @@ The language model runs read the key variable of the model's provider: `OPENAI_A
 `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`. Each run adds up the cost recorded in
 `results/` and in
 [`../weight_space_programming/results/`](../weight_space_programming/results/), and the
-$1.90 spent outside both, and refuses to start if one more run could pass the cap. It
-never overwrites a result file, so move `results/` aside first. A result moved to
-`results/excluded/` keeps counting. The cap of the whole hackathon is 30 euros, which is
-$32.40.
+$1.90 spent outside both, and refuses to start if one more run could pass the cap. The
+sum covers every result file under `results/`, in any subfolder except `trajectories/`
+and `networks/`, so a result moved to a subfolder, as the excluded run was, keeps
+counting. A run never overwrites a file: to run again, move the old result to a
+subfolder of `results/`. The check does not cover a run that crashes after its language
+model calls, which writes no result, nor two runs started at once. The cap of the whole
+hackathon is 30 euros, which is $32.40.
 
 ```bash
 uv run python run_decision.py --model openai/gpt-5.5 --projected-cost 3.00 --cap-usd 32.40
@@ -325,8 +388,14 @@ repeat their numbers exactly. The language model runs do not, because the model 
 its default temperature.
 
 The tests run with `uv run pytest` from this folder. Where `uv sync` does not work, for
-example on an Intel Mac, the same commands run in a Linux container:
+example on an Intel Mac, the same commands run in a Linux container. The environment
+lives in a Docker volume (`UV_PROJECT_ENVIRONMENT`): without it, `uv sync` would replace
+the `.venv` of the host with Linux binaries. In the container, call `python` and `pytest`
+instead of `uv run python` and `uv run pytest`: `uv run` would sync that environment again.
 
 ```bash
-docker run --rm -it --privileged --env OPENAI_API_KEY -v "$PWD":/work -w /work python:3.13 bash -c "apt-get update && apt-get install -y fuse3 && pip install uv && uv sync --extra neural && cd examples/supplanting_decision && bash"
+docker run --rm -it --privileged --env OPENAI_API_KEY -v "$PWD":/work -w /work -v supplanting-venv:/opt/venv -e UV_PROJECT_ENVIRONMENT=/opt/venv python:3.13 bash -c 'apt-get update && apt-get install -y fuse3 && pip install uv && uv sync --extra neural && export PATH=/opt/venv/bin:$PATH && cd examples/supplanting_decision && exec bash'
 ```
+
+The sandbox of the agent imports what that environment has installed, scikit-learn
+included: see [The excluded run](#the-excluded-run) for an environment without it.

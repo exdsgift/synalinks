@@ -34,7 +34,8 @@ CONCURRENCY = 8  # `Decision` calls in flight at once
 
 # No docstrings below: the agent reads them as the description of the schema. The
 # ranges are the "Min" and "Max" of the summary table of scikit-learn's `DESCR` (the
-# UCI page documents no unit): they are not computed from the rows. The unit of a
+# UCI page documents no unit). They are taken over all 569 rows, test rows included:
+# the features of the test set bound them, its labels do not appear. The unit of a
 # size is not stated, and the two ratios have none.
 class Features(synalinks.DataModel):
     radius_mean: float = synalinks.Field(
