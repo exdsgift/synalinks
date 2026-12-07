@@ -43,6 +43,7 @@ from synalinks.src.api_export import synalinks_export
 from synalinks.src.backend import DataModel
 from synalinks.src.metrics.batch_metric import BatchMetric
 from synalinks.src.saving import serialization_lib
+from synalinks.src.utils.python_utils import accepts_argument
 
 
 class TotalWithCount(DataModel):
@@ -61,7 +62,8 @@ class SampledRewardMetric(BatchMetric):
         k (int): The number of samples ``k`` in ``@k``. Clamped to the number
             of samples actually present in the batch.
         reward (Reward): The per-sample correctness signal, callable as
-            ``await reward(y_true, y_pred) -> float``. Defaults to
+            ``await reward(y_true, y_pred) -> float``; one that takes an ``x``
+            argument (e.g. a judge) also gets each sample's inputs. Defaults to
             `synalinks.rewards.ExactMatch`. Configure its masks (e.g.
             ``ExactMatch(in_mask=["answer"])``) to compare only the relevant
             fields of each sample.
@@ -78,8 +80,9 @@ class SampledRewardMetric(BatchMetric):
         reward=None,
         pass_threshold=1.0,
         name=None,
+        description=None,
     ):
-        super().__init__(name=name)
+        super().__init__(name=name, description=description)
         if reward is None:
             # Lazy import: `rewards` pulls in `modules`, which would create a
             # circular import if done at module load time.
@@ -93,15 +96,23 @@ class SampledRewardMetric(BatchMetric):
             data_model=TotalWithCount, name="total_with_count"
         )
 
-    async def _count(self, y_true, y_pred):
+    async def _count(self, y_true, y_pred, x=None):
         """Return ``(n, c)``: total samples in the batch and number passing."""
         if not isinstance(y_pred, (list, tuple)):
             y_pred = [y_pred]
             y_true = [y_true]
+            x = [x]
         n = len(y_pred)
+        if x is None:
+            x = [None] * n
+        # A judge reward grades each sample against its own inputs.
+        takes_x = accepts_argument(self.reward, "x")
         c = 0
-        for y_t, y_p in zip(y_true, y_pred):
-            reward = await self.reward(y_t, y_p)
+        for y_t, y_p, x_i in zip(y_true, y_pred, x):
+            if takes_x:
+                reward = await self.reward(y_t, y_p, x=x_i)
+            else:
+                reward = await self.reward(y_t, y_p)
             if reward is not None and float(reward) >= self.pass_threshold:
                 c += 1
         return n, c
@@ -109,8 +120,8 @@ class SampledRewardMetric(BatchMetric):
     def _estimate(self, n, c):
         raise NotImplementedError
 
-    async def update_state(self, y_true, y_pred):
-        n, c = await self._count(y_true, y_pred)
+    async def update_state(self, y_true, y_pred, x=None):
+        n, c = await self._count(y_true, y_pred, x)
         value = self._estimate(n, c)
         total = self.total_with_count.get("total")
         count = self.total_with_count.get("count")
@@ -130,6 +141,7 @@ class SampledRewardMetric(BatchMetric):
     def get_config(self):
         return {
             "name": self.name,
+            "description": self.description,
             "k": self.k,
             "reward": serialization_lib.serialize_synalinks_object(self.reward),
             "pass_threshold": self.pass_threshold,
@@ -151,7 +163,7 @@ class SampledRewardMetric(BatchMetric):
     ]
 )
 class PassAtK(SampledRewardMetric):
-    """``pass@k``: fraction of problems solved in *at least one* of k samples.
+    """pass@k, solved in at least one of k samples; measures capability, batch_size=k.
 
     A batched metric: each batch is the ``k`` samples of one problem (set
     ``batch_size = k``). Uses the unbiased HumanEval estimator over the ``n``
@@ -215,8 +227,16 @@ class PassAtK(SampledRewardMetric):
         name (str): Optional. Name of the metric instance.
     """
 
-    def __init__(self, k=1, reward=None, pass_threshold=1.0, name="pass_at_k"):
-        super().__init__(k=k, reward=reward, pass_threshold=pass_threshold, name=name)
+    def __init__(
+        self, k=1, reward=None, pass_threshold=1.0, name="pass_at_k", description=None
+    ):
+        super().__init__(
+            k=k,
+            reward=reward,
+            pass_threshold=pass_threshold,
+            name=name,
+            description=description,
+        )
 
     def _estimate(self, n, c):
         k = min(self.k, n)
@@ -234,7 +254,7 @@ class PassAtK(SampledRewardMetric):
     ]
 )
 class PassHatK(SampledRewardMetric):
-    """``pass^k``: fraction of problems solved in *all* k samples (consistency).
+    """pass^k, solved in all k samples; measures consistency, set batch_size=k.
 
     A batched metric (each batch is one problem's ``k`` samples). Unbiased
     estimator of the probability that ``k`` samples drawn (without replacement)
@@ -298,8 +318,16 @@ class PassHatK(SampledRewardMetric):
         name (str): Optional. Name of the metric instance.
     """
 
-    def __init__(self, k=1, reward=None, pass_threshold=1.0, name="pass_hat_k"):
-        super().__init__(k=k, reward=reward, pass_threshold=pass_threshold, name=name)
+    def __init__(
+        self, k=1, reward=None, pass_threshold=1.0, name="pass_hat_k", description=None
+    ):
+        super().__init__(
+            k=k,
+            reward=reward,
+            pass_threshold=pass_threshold,
+            name=name,
+            description=description,
+        )
 
     def _estimate(self, n, c):
         k = min(self.k, n)
@@ -315,7 +343,7 @@ class PassHatK(SampledRewardMetric):
     ]
 )
 class GapK(SampledRewardMetric):
-    """``gap-k``: the reliability gap ``pass@k - pass^k``.
+    """pass@k minus pass^k; use to spot flaky programs, set batch_size=k.
 
     A batched metric (each batch is one problem's ``k`` samples). The flakiness
     between optimistic and consistent performance: ``0`` means a problem is
@@ -384,16 +412,16 @@ class GapK(SampledRewardMetric):
 
     direction = "down"
 
-    def __init__(self, k=1, reward=None, pass_threshold=1.0, name="gap_k"):
-        super().__init__(k=k, reward=reward, pass_threshold=pass_threshold, name=name)
+    def __init__(
+        self, k=1, reward=None, pass_threshold=1.0, name="gap_k", description=None
+    ):
+        super().__init__(
+            k=k,
+            reward=reward,
+            pass_threshold=pass_threshold,
+            name=name,
+            description=description,
+        )
 
     def _estimate(self, n, c):
-        k = min(self.k, n)
-        if k <= 0:
-            return 0.0
-        if n - c < k:
-            pass_at_k = 1.0
-        else:
-            pass_at_k = 1.0 - (math.comb(n - c, k) / math.comb(n, k))
-        pass_hat_k = 0.0 if c < k else math.comb(c, k) / math.comb(n, k)
-        return pass_at_k - pass_hat_k
+        return PassAtK._estimate(self, n, c) - PassHatK._estimate(self, n, c)

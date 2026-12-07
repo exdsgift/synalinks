@@ -150,14 +150,16 @@ Many frameworks exist today; here is what Synalinks does differently:
 - **Embedded, container-free sandbox** : agents run untrusted code and tools in a [safe, isolated runtime](https://synalinks.github.io/synalinks/guides/Agents/) that needs **no Docker or external sandbox service**. The whole stack is pure-Python and embeddable, so it is great for scripting, research, serverless/cloud deployment (S3, Lambda, notebooks, etc.) or even for creating CLI harnesses!
 - **Embedded database support** : build [graph-based RAG and agentic memories](https://synalinks.github.io/synalinks/guides/Knowledge%20Base/) with **constrained Knowledge Graph extraction** and **automatic semantic deduplication**, on top of an embedded graph database, with no separate graph server to run. Additionally, a fast embedded **SQL knowledge base** is available to store relational data and build vector/SQL RAGs.
 - **In-Context RL to optimize your prompts (and anything else)** : [train and optimize](https://synalinks.github.io/synalinks/guides/Training/) prompts, few-shot examples, and [any trainable variable](https://synalinks.github.io/synalinks/guides/Trainable%20Variables/) per module **without touching model weights**, using the familiar `.compile()` / `.fit()` / `.evaluate()` / `.predict()` API.
-- **Effortless model switching** : set a default once with `synalinks.set_default_language_model(...)` or pass a string identifier, and swap between Ollama, vLLM, SGLang, OpenAI, Azure, Anthropic, Mistral, Groq, Gemini, xAI, Cohere, DeepSeek, Together AI, OpenRouter, AWS Bedrock, Doubleword and Mirai via [LiteLLM](https://docs.litellm.ai/docs/), including [multi-objective model selection](https://synalinks.github.io/synalinks/guides/Multi-Objective%20LM%20Selection/) to pick the best model for cost/quality.
+- **Effortless model switching** : set a default once with `synalinks.set_default_language_model(...)` or pass a string identifier, and swap between Ollama, vLLM, SGLang, OpenAI, Azure, Anthropic, Mistral, Groq, Gemini, xAI, Cohere, DeepSeek, Together AI, Nebius, OpenRouter, AWS Bedrock, Doubleword and Mirai via [LiteLLM](https://docs.litellm.ai/docs/), including [multi-objective model selection](https://synalinks.github.io/synalinks/guides/Multi-Objective%20LM%20Selection/) to pick the best model for cost/quality.
 - **Scaffold in one command, bring your own coding agent** : bootstrap a production-ready project with `synalinks init` (batteries-included templates for scripts, agents, and training), then drop in the official [Synalinks skills](https://github.com/SynaLinks/synalinks-skills) so Claude Code, Cursor, Copilot and friends write idiomatic Synalinks code from the start.
 
 Plus everything you'd expect from a production-grade framework:
 
-- **NEW**: Now all agents support [Agent Skills](https://agentskills.io/home), `AGENTS.md` and sub-agents.
+- **NEW**: [Decision models](https://synalinks.github.io/synalinks/guides/Decision%20Models/) for the steps that only decide (routing, classification, guards, grading): they answer typed questions with calibrated probabilities, always pick one of your options, and are much faster and cheaper than a language model.
+- **NEW**: The [Recursive Language Model agent](https://synalinks.github.io/synalinks/guides/Recursive%20Language%20Model%20Agent/) is now multimodal: the plots and images its code displays (`plt.show()`, `display(image)`) are shown to the model with the output.
+- All agents support [Agent Skills](https://agentskills.io/home), `AGENTS.md` and sub-agents.
 - **[Constrained structured outputs](https://synalinks.github.io/synalinks/guides/Data%20Models/)** (JSON) for correctness
-- **Chat Completions-compatible message API**: messages mirror the OpenAI Chat Completions format key-for-key + litellm-extended with `reasoning_content` and `thinking_blocks` so provider reasoning survives multi-turn round-trips.Also handle **[multimodal inputs](https://synalinks.github.io/synalinks/guides/Multimodal%20Inputs/)** (images & audio as standard content parts)
+- **Chat Completions-compatible message API**: messages mirror the OpenAI Chat Completions format key-for-key + litellm-extended with `reasoning_content` and `thinking_blocks` so provider reasoning survives multi-turn round-trips. Also handles **[multimodal inputs](https://synalinks.github.io/synalinks/guides/Multimodal%20Inputs/)** (images & audio as standard content parts)
 - **Versionable**, JSON-serializable [pipelines](https://synalinks.github.io/synalinks/guides/Programs/)
 - **Automatic [async & parallel execution](https://synalinks.github.io/synalinks/guides/Programs/)** by default
 - **[Metrics](https://synalinks.github.io/synalinks/guides/Metrics/), [rewards](https://synalinks.github.io/synalinks/guides/Rewards/) & [datasets](https://synalinks.github.io/synalinks/guides/Datasets/)** built-in
@@ -214,9 +216,17 @@ You can also install the library in a new project with:
 uv add synalinks
 ```
 
-To transform your coding agent into an AI engineer, do this at the root of your project:
+To transform your coding agent into an AI engineer, install the Synalinks skill:
 
 ```shell
+# Claude Code (in a session)
+/plugin install synalinks --marketplace SynaLinks/synalinks-skills
+# Codex
+codex plugin marketplace add SynaLinks/synalinks-skills
+codex plugin add synalinks@synalinks-skills
+# OpenCode
+opencode plugin github:SynaLinks/synalinks-skills
+# Any other agent (Cursor, Gemini CLI, Copilot, ...), at the root of your project
 npx skills add SynaLinks/synalinks-skills --skill synalinks
 ```
 
@@ -326,7 +336,7 @@ Synalinks provides Python operators for combining and manipulating data models, 
 | `&` | Logical And | Safe concatenation that returns `None` if either input is `None`. | Combining with potentially null branch outputs |
 | `\|` | Logical Or | Returns the non-`None` data model. If both are non-`None`, merges them. | Gathering outputs from conditional branches |
 | `^` | Logical Xor | Returns data if exactly one input is non-`None`, otherwise `None`. | Exclusive branch selection |
-| `~` | Logical Not | Returns `None` if input is non-`None`, or a empty data model if `None`. | Inverting branch conditions |
+| `~` | Logical Not | Always returns `None` (cancels a path); symbolically keeps the input schema. | Inverting branch conditions |
 | `in` | Contains | Checks if a string key exists in the schema properties, or if another data model's schema is contained. Returns `True` or `False`. | Conditional field checking, schema validation |
 
 </div>
@@ -543,5 +553,5 @@ Synalinks would not be possible without the great work of the following open-sou
 - [DSPy](https://dspy.ai/) for the modules/optimizers inspiration.
 - [Pydantic](https://docs.pydantic.dev/latest/) for the backend data layer.
 - [LiteLLM](https://docs.litellm.ai/docs/) for the LMs integrations.
-- [DuckDB](https://duckdb.org/), [Ladybug](https://ladybugdb.com/), [LanceDB](https://www.lancedb.com/) for their amazing embedded databases.
+- [DuckDB](https://duckdb.org/), [Ladybug](https://ladybugdb.com/), [LanceDB](https://www.lancedb.com/), [Relate](https://github.com/relatedb/relate) for their amazing embedded databases.
 - [MirageAI](https://www.strukto.ai/mirage) for their amazing sandbox!

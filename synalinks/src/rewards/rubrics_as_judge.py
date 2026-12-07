@@ -5,7 +5,6 @@ import re
 
 from pydantic import field_validator
 
-from synalinks.src import ops
 from synalinks.src.api_export import synalinks_export
 from synalinks.src.backend import DataModel
 from synalinks.src.backend import Field
@@ -23,7 +22,9 @@ from synalinks.src.modules import Module
 from synalinks.src.modules.decision_models import resolve_decision_model
 from synalinks.src.modules.decision_models.decision_model import score_schema
 from synalinks.src.modules.ttc.self_critique import CritiqueWithReward
+from synalinks.src.rewards.reward_wrappers import JUDGE_INPUTS_DESCRIPTION
 from synalinks.src.rewards.reward_wrappers import ProgramAsJudge
+from synalinks.src.rewards.reward_wrappers import judge_inputs
 from synalinks.src.rewards.rubrics import get_rubric
 from synalinks.src.saving import serialization_lib
 from synalinks.src.utils.naming import to_snake_case
@@ -34,12 +35,14 @@ DEFAULT_INSTRUCTIONS = (
     "Your task is to grade the given answer against each criterion in "
     "<rubrics>, independently. Score every criterion on its own merits, "
     "using the scale in <score_scale>, then write a critique naming the "
-    "criteria that lost points and why. Grade only these criteria."
+    "criteria that lost points and why. Grade only these criteria. "
+    + JUDGE_INPUTS_DESCRIPTION
 )
 
 
 DEFAULT_DECISION_MODEL_INSTRUCTIONS = (
-    "Your task is to grade the given answer against each criterion, independently."
+    "Your task is to grade the given answer against each criterion, "
+    "independently. " + JUDGE_INPUTS_DESCRIPTION
 )
 
 # The levels a decision model grades each criterion on, from the lowest reward
@@ -105,9 +108,13 @@ def default_rubrics_prompt_template():
 
 
 def normalize_rubric_name(name):
-    """Normalize a rubric name into a JSON property name."""
+    """Normalize a rubric name into a JSON property name.
+
+    A name the grade sheet already uses (`critique`, `reward`) or that starts
+    with a digit is prefixed with `criterion_`.
+    """
     name = to_snake_case(str(name).strip())
-    if not name or name[0].isdigit():
+    if not name or name[0].isdigit() or name in ("critique", "reward"):
         name = f"criterion_{name}" if name else "criterion"
     return name
 
@@ -143,8 +150,10 @@ class Rubric(DataModel):
     @field_validator("weight")
     @classmethod
     def _check_weight(cls, weight):
-        if weight <= 0:
-            raise ValueError(f"Rubric weight is {weight}; weights must be positive.")
+        if not 0 < weight < float("inf"):  # Also rejects NaN.
+            raise ValueError(
+                f"Rubric weight is {weight}; weights must be positive and finite."
+            )
         return weight
 
 
@@ -274,7 +283,13 @@ class RubricsAsJudgeProgram(Module):
             rubrics = get_rubric(rubrics)
         if not rubrics:
             raise ValueError("`rubrics` is required and must not be empty.")
-        self.rubrics = [parse_rubric(rubric) for rubric in rubrics]
+        self.rubrics = []
+        for rubric in rubrics:
+            parsed = parse_rubric(rubric)
+            # A plain description's name is a truncated prefix: suffix it if taken.
+            if isinstance(rubric, str) and parsed.name in [r.name for r in self.rubrics]:
+                parsed.name = f"{parsed.name}_{len(self.rubrics) + 1}"
+            self.rubrics.append(parsed)
         names = [rubric.name for rubric in self.rubrics]
         if len(set(names)) != len(names):
             raise ValueError(f"Duplicate rubric names after normalization: {names}.")
@@ -317,23 +332,18 @@ class RubricsAsJudgeProgram(Module):
             name="generator_" + self.name,
         )
 
-    async def call(self, inputs):
+    async def call(self, inputs, x=None):
         if not isinstance(inputs, (list, tuple)):
             raise ValueError("The inputs should be a list or tuple.")
         if len(inputs) != 2:
-            raise ValueError("The inputs of the program should have a length of 2.")
+            raise ValueError("The inputs of the program should be `[y_true, y_pred]`.")
         y_true, y_pred = inputs
         if not y_pred:
             return CritiqueWithReward(
                 critique="Empty prediction: nothing to evaluate.", reward=0.0
             ).to_json_data_model()
 
-        if y_true:
-            y_true = await ops.prefix(y_true, prefix="gold", name="gold_y_true")
-            inputs = await ops.concat(y_true, y_pred, name="y_true_with_y_pred")
-        else:
-            inputs = y_pred
-        grades = await self.generator(inputs)
+        grades = await self.generator(await judge_inputs(y_true, y_pred, x))
         if grades is None:
             return CritiqueWithReward(
                 critique="The judge produced no grade sheet.", reward=0.0
@@ -413,14 +423,20 @@ class RubricsAsJudgeProgram(Module):
 
     @classmethod
     def from_config(cls, config):
-        language_model = serialization_lib.deserialize_synalinks_object(
+        return cls(**cls.resolve_config(config))
+
+    @staticmethod
+    def resolve_config(config):
+        """The constructor's arguments from a config, deserialized; nothing built."""
+        config = dict(config)
+        config["language_model"] = serialization_lib.deserialize_synalinks_object(
             config.pop("language_model")
         )
         if "decision_model" in config:
             config["decision_model"] = serialization_lib.deserialize_synalinks_object(
                 config.pop("decision_model")
             )
-        return cls(language_model=language_model, **config)
+        return config
 
 
 @synalinks_export(
@@ -430,7 +446,7 @@ class RubricsAsJudgeProgram(Module):
     ]
 )
 class RubricsAsJudge(ProgramAsJudge):
-    """Grade an answer against named criteria and combine them by weight.
+    """LM grades weighted criteria; use for multi-aspect quality, not one check.
 
     Args:
         language_model (LanguageModel): The language model that grades.
@@ -455,6 +471,8 @@ class RubricsAsJudge(ProgramAsJudge):
             confidence of each criterion instead.
     """
 
+    program_class = RubricsAsJudgeProgram
+
     def __init__(
         self,
         language_model=None,
@@ -465,6 +483,7 @@ class RubricsAsJudge(ProgramAsJudge):
         score_type=None,
         reduction="mean",
         name="rubrics_as_judge",
+        description=None,
         in_mask=None,
         out_mask=None,
         in_mask_pattern=None,
@@ -488,21 +507,5 @@ class RubricsAsJudge(ProgramAsJudge):
             out_mask=out_mask,
             in_mask_pattern=in_mask_pattern,
             out_mask_pattern=out_mask_pattern,
+            description=description,
         )
-
-    @classmethod
-    def from_config(cls, config):
-        program = serialization_lib.deserialize_synalinks_object(config.pop("program"))
-        kwargs = {
-            "language_model": program.language_model,
-            "prompt_template": program.prompt_template,
-            "examples": program.examples,
-            "instructions": program.instructions,
-            "score_type": program.score_type,
-            **config,
-        }
-        if program.decision_model is not None:
-            kwargs["decision_model"] = program.decision_model
-        if cls is RubricsAsJudge:
-            kwargs["rubrics"] = [rubric.get_json() for rubric in program.rubrics]
-        return cls(**kwargs)

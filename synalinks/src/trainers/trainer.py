@@ -3,21 +3,23 @@
 # License Apache 2.0: (c) 2025-2026 Yoan Sallami (Synalinks Team)
 
 import asyncio
+import copy
 import inspect
 import json
 import warnings
 
 import numpy as np
 
-from synalinks.src import backend
 from synalinks.src import callbacks as callbacks_module
 from synalinks.src import metrics as metrics_module
 from synalinks.src import optimizers as optimizers_module
 from synalinks.src import rewards as rewards_module
 from synalinks.src import tree
 from synalinks.src.backend.common import numpy
+from synalinks.src.backend.common.op_scope import SAMPLE_INDEX
 from synalinks.src.backend.common.op_scope import PhaseClock
 from synalinks.src.backend.common.op_scope import op_scope
+from synalinks.src.metrics.agents_metrics import SampledRewardMetric
 from synalinks.src.saving import serialization_lib
 from synalinks.src.trainers.compile_utils import CompileMetrics
 from synalinks.src.trainers.compile_utils import CompileReward
@@ -29,37 +31,12 @@ from synalinks.src.utils import tracking
 from synalinks.src.utils.async_utils import run_maybe_nested
 
 
-def _clone_metric(metric):
-    """Return a fresh instance of `metric` with independent state.
-
-    Reconstructs the metric from its own config so a brand-new backend
-    ``Variable`` set (and, for operational metrics, an unbound model list) is
-    created -- true per-program isolation, not a shared-state view. Config
-    values that reference objects (e.g. a wrapped callable in
-    ``MeanMetricWrapper``) are carried over BY REFERENCE, never deep-copied, so
-    a metric wrapping a reward that holds a `LanguageModel` doesn't duplicate
-    that model.
-
-    Most metrics round-trip cleanly through ``from_config(get_config())``. The
-    one gap is a metric wrapping a *bare* callable the serialization registry
-    can't locate (e.g. a user's plain function passed to
-    ``MeanMetricWrapper``); that case is rebuilt directly, preserving the
-    callable by reference.
-    """
+def _size(x):
+    """`len(x)`, or `None` when `x` cannot tell (a generator, a streaming dataset)."""
     try:
-        return type(metric).from_config(metric.get_config())
-    except Exception:
-        if isinstance(metric, metrics_module.MeanMetricWrapper):
-            return type(metric)(
-                fn=metric._fn,
-                name=metric.name,
-                in_mask=metric.in_mask,
-                out_mask=metric.out_mask,
-                in_mask_pattern=metric.in_mask_pattern,
-                out_mask_pattern=metric.out_mask_pattern,
-                **metric._fn_kwargs,
-            )
-        raise
+        return len(x)
+    except (TypeError, NotImplementedError):
+        return None
 
 
 def _own_metrics(metrics):
@@ -80,28 +57,43 @@ def _own_metrics(metrics):
         lazily-built `CompileMetrics`, so state from one program leaks into the
         next.
 
-    Cloning per compile removes both at the root. String / callable identifiers
-    are left untouched -- they're resolved into a fresh metric per program by
-    `CompileMetrics` anyway, so they're already isolated.
+    Cloning per compile removes both at the root. A wrapped reward is kept by
+    reference, so a judge still runs (and is billed) on the user's model.
+    Callables and string identifiers are resolved into a fresh metric per
+    program by `CompileMetrics`, except the name of an operational metric,
+    resolved here so it can be bound to the program.
     """
     if metrics is None:
         return None
 
     def clone(m):
-        if isinstance(m, metrics_module.Metric):
-            return _clone_metric(m)
-        return m
+        if isinstance(m, str):
+            # An operational metric by name must exist now to be bound below.
+            resolved = metrics_module.get(m)
+            if not hasattr(resolved, "bind_program"):
+                return m
+            resolved.name = m  # Logged under the given name, as `CompileMetrics` does.
+            return resolved
+        if not isinstance(m, metrics_module.Metric):
+            return m
+        # A wrapped reward stays by reference: a judge keeps the user's model.
+        if type(m) is metrics_module.MeanMetricWrapper:
+            return type(m)(
+                fn=m._fn,
+                name=m.name,
+                in_mask=m.in_mask,
+                out_mask=m.out_mask,
+                in_mask_pattern=m.in_mask_pattern,
+                out_mask_pattern=m.out_mask_pattern,
+                **m._fn_kwargs,
+            )
+        if isinstance(m, SampledRewardMetric):
+            return type(m)(
+                k=m.k, reward=m.reward, pass_threshold=m.pass_threshold, name=m.name
+            )
+        return type(m).from_config(m.get_config())
 
     return tree.map_structure(clone, metrics)
-
-
-def _target_key(target):
-    """A hashable key identifying a target's value, for stratification."""
-    value = target.get_json() if hasattr(target, "get_json") else target
-    try:
-        return json.dumps(value, sort_keys=True, default=str)
-    except TypeError:
-        return repr(value)
 
 
 def stratified_minibatch_indices(y, size, rng=None):
@@ -129,7 +121,12 @@ def stratified_minibatch_indices(y, size, rng=None):
         return np.array([], dtype=int)
     groups = {}
     for index in range(n):
-        groups.setdefault(_target_key(y[index]), []).append(index)
+        value = y[index].get_json() if hasattr(y[index], "get_json") else y[index]
+        try:
+            key = json.dumps(value, sort_keys=True, default=str)
+        except TypeError:
+            key = repr(value)
+        groups.setdefault(key, []).append(index)
     if len(groups) <= 1 or len(groups) == n:
         return rng.choice(n, size=size, replace=False)
     buckets = [list(rng.permutation(members)) for members in groups.values()]
@@ -235,7 +232,25 @@ class Trainer:
                 will only be called every `N` batches (i.e. before/after
                 each compiled function execution).
         """
-        self._clear_previous_trainer_metrics()
+        # A submodule Trainer's metrics are not usable under a new Trainer: clear them.
+        for module in self._flatten_modules(include_self=False):
+            if not isinstance(module, Trainer):
+                continue
+            own_metrics = []
+            if module._reward_tracker is not None:
+                own_metrics.append(module._reward_tracker)
+            if module._compile_metrics is not None:
+                own_metrics.append(module._compile_metrics)
+            if module._compile_reward is not None:
+                own_metrics.extend(module._compile_reward.metrics)
+            own_metrics.extend(module._metrics)
+            for m in own_metrics:
+                module._tracker.untrack(m)
+            module._reward_tracker = None
+            module._compile_metrics = None
+            if module._compile_reward is not None:
+                module._compile_reward._metrics.clear()
+            module._metrics.clear()
         # Resolve string/dict identifiers (Keras-style) into instances.
         # Reward and metrics flow through `CompileReward`/`CompileMetrics`
         # which already call `rewards.get` / `metrics.get`.
@@ -248,7 +263,9 @@ class Trainer:
         else:
             output_names = None
         if reward is not None:
-            reward = rewards_module.get(reward)
+            # Per-output rewards are resolved by `CompileReward`, leaf by leaf.
+            if not tree.is_nested(reward) or "class_name" in reward:
+                reward = rewards_module.get(reward)
             reduction = getattr(reward, "reduction", "mean")
             self._compile_reward = CompileReward(
                 reward,
@@ -273,10 +290,13 @@ class Trainer:
         self.run_eagerly = run_eagerly
         self.stop_training = False
         self.compiled = True
-        self._reward_tracker = metrics_module.Mean(name="reward")
-        # Rewards are maximized: lets callbacks resolve `mode="auto"` for
-        # `reward` / `val_reward` without an explicit `mode`.
-        self._reward_tracker.direction = "up"
+        self._reward_tracker = metrics_module.reduction_metrics.RewardTracker(
+            reduction=(
+                self._compile_reward.reduction
+                if self._compile_reward is not None
+                else "mean"
+            ),
+        )
         self.steps_per_execution = steps_per_execution
 
         self._compile_config = serialization_lib.SerializableDict(
@@ -321,32 +341,6 @@ class Trainer:
         for m in self.metrics:
             m.reset_state()
 
-    def _get_own_metrics(self):
-        metrics = []
-        if self._reward_tracker is not None:
-            metrics.append(self._reward_tracker)
-        if self._compile_metrics is not None:
-            metrics.append(self._compile_metrics)
-        if self._compile_reward is not None:
-            metrics.extend(self._compile_reward.metrics)
-        metrics.extend(self._metrics)
-        return metrics
-
-    def _clear_previous_trainer_metrics(self):
-        for module in self._flatten_modules(include_self=False):
-            if not isinstance(module, Trainer):
-                continue
-            # A submodule might be a Trainer. In that case, we need to clear
-            # the Trainer-related metrics, as they are not usable when a
-            # new Trainer is instantiated.
-            for m in self._get_own_metrics():
-                module._tracker.untrack(m)
-            module._reward_tracker = None
-            module._compile_metrics = None
-            if module._compile_reward is not None:
-                module._compile_reward._metrics.clear()
-            module._metrics.clear()
-
     @property
     def run_eagerly(self):
         return self._run_eagerly
@@ -368,7 +362,8 @@ class Trainer:
         computation logic.
 
         Args:
-            x (list): Input data.
+            x (list): Input data, handed to the rewards that take it (the
+                judges show it as the program's input).
             y (list): Target data.
             y_pred (list): Predictions returned by the program
                 (output of `program(x)`).
@@ -379,19 +374,22 @@ class Trainer:
             (list[float]): A list of per-sample reward values,
                 one for each (y, y_pred) pair.
         """
-        # The default implementation does not use `x` or `training`.
-        del x
+        # The default implementation does not use `training`.
         del training
+        x = [None] * len(y_pred) if x is None else list(x)
         rewards = []
         with op_scope("reward", clock=self._phase_clock):
             if self._compile_reward is not None:
                 if not self._compile_reward.built:
                     self._compile_reward.build(y[0], y_pred[0])
                 if self._compile_reward.has_batch_rewards:
-                    results = await self._compile_reward.compute_batch(y, y_pred)
+                    results = await self._compile_reward.compute_batch(y, y_pred, x)
                 else:
                     results = await asyncio.gather(
-                        *[self._compile_reward(y_t, y_p) for y_t, y_p in zip(y, y_pred)]
+                        *[
+                            self._compile_reward(y_t, y_p, x=x_i)
+                            for y_t, y_p, x_i in zip(y, y_pred, x)
+                        ]
                     )
                 for reward in results:
                     if reward is not None:
@@ -403,46 +401,6 @@ class Trainer:
             if len(rewards) == 0:
                 rewards = [0.0]
             return rewards
-
-    def stateless_compute_reward(
-        self,
-        trainable_variables,
-        non_trainable_variables,
-        metrics_variables,
-        x=None,
-        y=None,
-        y_pred=None,
-        training=True,
-    ):
-        var_mapping = list(zip(self.trainable_variables, trainable_variables))
-        var_mapping.extend(zip(self.non_trainable_variables, non_trainable_variables))
-        var_mapping.extend(zip(self.metrics_variables, metrics_variables))
-        with backend.StatelessScope(state_mapping=var_mapping) as scope:
-            # Note that this is needed for the regularization reward, which need
-            # the latest value of train/non-trainable variables.
-            reward = self._compute_reward(
-                x,
-                y,
-                y_pred,
-                training=training,
-            )
-
-        # Update non trainable vars (may have been updated in compute_reward)
-        non_trainable_variables = []
-        for v in self.non_trainable_variables:
-            new_v = scope.get_current_value(v)
-            non_trainable_variables.append(new_v)
-
-        # Update metrics vars (may have been updated in compute_reward)
-        metrics_variables = []
-        for v in self.metrics_variables:
-            new_v = scope.get_current_value(v)
-            metrics_variables.append(new_v)
-        return reward, (
-            trainable_variables,
-            non_trainable_variables,
-            metrics_variables,
-        )
 
     async def compute_metrics(self, x, y, y_pred):
         """Update metric states and collect all metrics to be returned.
@@ -464,11 +422,13 @@ class Trainer:
                 the values of the metrics listed in `self.metrics` are returned.
                 Example: `{'reward': 0.2, 'accuracy': 0.7}`.
         """
-        del x  # The default implementation does not use `x`.
         if self._compile_metrics is not None:
             # Feed the whole batch: `BatchMetric`s (e.g. `PassAtK`) consume it
             # at once, ordinary metrics are still updated per-sample.
-            await self._compile_metrics.update_state_batch(y, y_pred)
+            with op_scope("reward", clock=self._phase_clock):  # A metric's judge.
+                await self._compile_metrics.update_state_batch(
+                    y, y_pred, None if x is None else list(x)
+                )
         return self.get_metrics_result()
 
     def get_metrics_result(self):
@@ -523,7 +483,7 @@ class Trainer:
                 `x`.
             batch_size (int): Integer or `None`.
                 Number of samples per batch of computation.
-                If unspecified, `batch_size` will default to 32.
+                Defaults to `1`.
                 Do not specify the `batch_size` if your input data `x` is a
                 Python generator function since they generate batches.
             minibatch_size (int): Integer or `None`.
@@ -602,7 +562,7 @@ class Trainer:
                 samples are used every time.
             validation_batch_size (int): Integer or `None`.
                 Number of samples per validation batch.
-                If unspecified, will default to `batch_size`.
+                Defaults to `32`; if `None`, falls back to `batch_size`.
                 Do not specify the `validation_batch_size` if your data is a
                 `synalinks.utils.PyDataset`, `tf.data.Dataset`,
                 `torch.utils.data.DataLoader` or Python generator function
@@ -659,13 +619,24 @@ class Trainer:
                 "every candidate on it. Pass `validation_split` (a fraction of "
                 "`x` held out) or `validation_data`."
             )
+        if (
+            hasattr(x, "__next__")
+            and steps_per_epoch is None
+            and epochs - initial_epoch > 1
+        ):
+            raise ValueError(
+                "`fit()` got a one-shot generator for `x` with more than one epoch: "
+                "it is exhausted after the first epoch. Pass the re-iterable source "
+                "instead (e.g. the `Dataset` object `ds`, not `ds()`), or set "
+                "`steps_per_epoch`."
+            )
         # Create an iterator that yields batches of input/target data.
         epoch_iterator = EpochIterator(
             x=x,
             y=y,
             batch_size=batch_size,
             steps_per_epoch=steps_per_epoch,
-            shuffle=False,
+            shuffle=shuffle,
             steps_per_execution=self.steps_per_execution,
         )
 
@@ -702,8 +673,8 @@ class Trainer:
                 validation_batch_size=validation_batch_size,
                 validation_steps=validation_steps,
                 initial_epoch=initial_epoch,
-                train_size=len(x) if hasattr(x, "__len__") else None,
-                val_size=len(val_x) if validation_data is not None else 0,
+                train_size=_size(x),
+                val_size=_size(val_x) if validation_data is not None else 0,
                 program=self,
             )
 
@@ -717,128 +688,156 @@ class Trainer:
             "val_y": val_y if validation_data is not None else None,
         }
         callbacks.on_train_begin()
-        training_logs = None
-        logs = {}
-        initial_epoch = self._initial_epoch or initial_epoch
-
-        if self.trainable_variables and isinstance(
-            self.optimizer, optimizers_module.Optimizer
-        ):
-            await self.optimizer.on_train_begin(
-                self.trainable_variables,
-            )
-
-        for epoch in range(initial_epoch, epochs):
-            self.reset_metrics()
+        try:
+            training_logs = None
+            logs = {}
+            initial_epoch = self._initial_epoch or initial_epoch
+            self._initial_epoch = None  # a restored epoch applies to this fit only
 
             if self.trainable_variables and isinstance(
                 self.optimizer, optimizers_module.Optimizer
             ):
-                await self.optimizer.on_epoch_begin(
-                    epoch,
+                await self.optimizer.on_train_begin(
                     self.trainable_variables,
                 )
 
-            callbacks.on_epoch_begin(epoch)
-            with epoch_iterator.catch_stop_iteration():
-                for step, iterator in epoch_iterator:
-                    data = iterator[0]
-                    x_batch, y_batch = data_adapter_utils.unpack_x_targets(data)
+            for epoch in range(initial_epoch, epochs):
+                self.reset_metrics()
 
-                    if self.trainable_variables and isinstance(
-                        self.optimizer, optimizers_module.Optimizer
-                    ):
-                        await self.optimizer.on_batch_begin(
-                            step,
-                            epoch,
-                            self.trainable_variables,
-                        )
-
-                    callbacks.on_train_batch_begin(step)
-
-                    mini_val_x = None
-                    mini_val_y = None
-                    if minibatch_size:
-                        if len(val_x) > minibatch_size:
-                            indices = stratified_minibatch_indices(
-                                val_y,
-                                minibatch_size,
-                            )
-                            mini_val_x = val_x[indices]
-                            mini_val_y = val_y[indices]
-
-                    logs = await self.train_on_batch(
-                        step=step,
-                        x=x_batch,
-                        y=y_batch,
-                        val_x=mini_val_x if mini_val_x is not None else val_x,
-                        val_y=mini_val_y if mini_val_y is not None else val_y,
-                        return_dict=True,
+                if self.trainable_variables and isinstance(
+                    self.optimizer, optimizers_module.Optimizer
+                ):
+                    await self.optimizer.on_epoch_begin(
+                        epoch,
+                        self.trainable_variables,
                     )
 
-                    if self.trainable_variables and isinstance(
-                        self.optimizer, optimizers_module.Optimizer
-                    ):
-                        await self.optimizer.on_batch_end(
-                            step,
-                            epoch,
-                            self.trainable_variables,
+                callbacks.on_epoch_begin(epoch)
+                with epoch_iterator.catch_stop_iteration():
+                    for step, iterator in epoch_iterator:
+                        data = iterator[0]
+                        x_batch, y_batch = data_adapter_utils.unpack_x_targets(data)
+
+                        if self.trainable_variables and isinstance(
+                            self.optimizer, optimizers_module.Optimizer
+                        ):
+                            await self.optimizer.on_batch_begin(
+                                step,
+                                epoch,
+                                self.trainable_variables,
+                            )
+
+                        callbacks.on_train_batch_begin(step)
+
+                        mini_val_x = None
+                        mini_val_y = None
+                        if minibatch_size:
+                            if len(val_x) > minibatch_size:
+                                indices = stratified_minibatch_indices(
+                                    val_y,
+                                    minibatch_size,
+                                )
+                                mini_val_x = val_x[indices]
+                                mini_val_y = val_y[indices]
+
+                        logs = await self.train_on_batch(
+                            step=step,
+                            x=x_batch,
+                            y=y_batch,
+                            val_x=mini_val_x if mini_val_x is not None else val_x,
+                            val_y=mini_val_y if mini_val_y is not None else val_y,
+                            return_dict=True,
                         )
 
-                    callbacks.on_train_batch_end(step, logs)
-                    if self.stop_training:
-                        break
+                        if self.trainable_variables and isinstance(
+                            self.optimizer, optimizers_module.Optimizer
+                        ):
+                            await self.optimizer.on_batch_end(
+                                step,
+                                epoch,
+                                self.trainable_variables,
+                            )
 
-            # Override with model metrics instead of last step logs if needed.
-            epoch_logs = dict(self._get_metrics_result_or_logs(logs))
+                        callbacks.on_train_batch_end(step, logs)
+                        if self.stop_training:
+                            break
 
-            # Run validation.
-            if validation_data is not None and self._should_eval(epoch, validation_freq):
-                # Create EpochIterator for evaluation and cache it.
-                if getattr(self, "_eval_epoch_iterator", None) is None:
-                    self._eval_epoch_iterator = EpochIterator(
+                # Override with model metrics instead of last step logs if needed.
+                epoch_logs = dict(self._get_metrics_result_or_logs(logs))
+
+                # Validation resets the metrics: the optimizer phase's keep counting.
+                optimizer_metrics = [
+                    m
+                    for m in getattr(self._compile_metrics, "metrics", [])
+                    if getattr(m, "_phase", None) == "optimizer"
+                ]
+                baselines = [
+                    {k: copy.copy(v) for k, v in vars(m).items() if "baseline" in k}
+                    for m in optimizer_metrics
+                ]
+
+                # Run validation.
+                if validation_data is not None and self._should_eval(
+                    epoch, validation_freq
+                ):
+                    # Create EpochIterator for evaluation and cache it.
+                    if getattr(self, "_eval_epoch_iterator", None) is None:
+                        self._eval_epoch_iterator = EpochIterator(
+                            x=val_x,
+                            y=val_y,
+                            batch_size=validation_batch_size or batch_size,
+                            steps_per_execution=self.steps_per_execution,
+                            steps_per_epoch=validation_steps,
+                            shuffle=False,
+                        )
+
+                    val_logs = await self.evaluate(
                         x=val_x,
                         y=val_y,
                         batch_size=validation_batch_size or batch_size,
-                        steps_per_execution=self.steps_per_execution,
-                        steps_per_epoch=validation_steps,
-                        shuffle=False,
+                        steps=validation_steps,
+                        callbacks=callbacks,
+                        _use_cached_eval_dataset=True,
                     )
+                    val_logs = {"val_" + name: val for name, val in val_logs.items()}
+                    epoch_logs.update(val_logs)
 
-                val_logs = await self.evaluate(
-                    x=val_x,
-                    y=val_y,
-                    batch_size=validation_batch_size or batch_size,
-                    steps=validation_steps,
-                    callbacks=callbacks,
-                    _use_cached_eval_dataset=True,
-                )
-                val_logs = {"val_" + name: val for name, val in val_logs.items()}
-                epoch_logs.update(val_logs)
+                for metric, baseline in zip(optimizer_metrics, baselines):
+                    vars(metric).update(baseline)
+                if self.trainable_variables and isinstance(
+                    self.optimizer, optimizers_module.Optimizer
+                ):
+                    with op_scope("optimizer", clock=self._phase_clock):
+                        await self.optimizer.on_epoch_end(
+                            epoch,
+                            self.trainable_variables,
+                            logs=epoch_logs,
+                            val_size=len(val_x) if val_x is not None else None,
+                        )
+                # The epoch's optimizer metrics include its end-of-epoch work.
+                for metric in optimizer_metrics:
+                    for key in epoch_logs:
+                        if not key.startswith("val_") and (
+                            key == metric.name or key.endswith("_" + metric.name)
+                        ):
+                            epoch_logs[key] = metric.result()
+
+                callbacks.on_epoch_end(epoch, epoch_logs)
+                training_logs = epoch_logs
+                if self.stop_training:
+                    break
+
+            # If _eval_epoch_iterator exists, delete it after all epochs are done.
+            if getattr(self, "_eval_epoch_iterator", None) is not None:
+                del self._eval_epoch_iterator
 
             if self.trainable_variables and isinstance(
                 self.optimizer, optimizers_module.Optimizer
             ):
-                await self.optimizer.on_epoch_end(
-                    epoch,
-                    self.trainable_variables,
-                    logs=epoch_logs,
-                    val_size=len(val_x) if val_x is not None else None,
-                )
-
-            callbacks.on_epoch_end(epoch, epoch_logs)
-            training_logs = epoch_logs
-            if self.stop_training:
-                break
-
-        # If _eval_epoch_iterator exists, delete it after all epochs are done.
-        if getattr(self, "_eval_epoch_iterator", None) is not None:
-            del self._eval_epoch_iterator
-
-        if self.trainable_variables and isinstance(
-            self.optimizer, optimizers_module.Optimizer
-        ):
-            await self.optimizer.on_train_end(self.trainable_variables)
+                await self.optimizer.on_train_end(self.trainable_variables)
+        except BaseException as e:
+            callbacks.on_train_error(e)
+            raise
 
         callbacks.on_train_end(logs=training_logs)
         self._fit_inputs = None
@@ -923,6 +922,8 @@ class Trainer:
         # and handed to the first `test_on_batch` instead of being dropped and
         # recomputed. Nothing is skipped either way; the difference is one
         # forward pass, which for an agent program is a whole agent run.
+        # Reset first: the build pass is scored, so its usage counts too.
+        self.reset_metrics()
         prebuilt_y_pred = None
         if not all(module.built for module in self._flatten_modules()):
             # Build the model on one batch of data.
@@ -945,32 +946,35 @@ class Trainer:
                 epochs=1,
                 steps=epoch_iterator.num_batches,
                 batch_size=batch_size,
-                test_size=len(x) if hasattr(x, "__len__") else None,
+                test_size=_size(x),
                 program=self,
             )
 
         self.stop_evaluating = False
         self._eval_inputs = {"x": x, "y": y}
         callbacks.on_test_begin()
-        logs = {}
-        self.reset_metrics()
-        for step, iterator in epoch_iterator:
-            callbacks.on_test_batch_begin(step)
-            data = iterator[0]
-            x_batch, y_batch = data_adapter_utils.unpack_x_targets(data)
-            # Only the first step can consume the auto-build's predictions, and
-            # only once: taking it clears it, so every later batch predicts.
-            y_pred, prebuilt_y_pred = prebuilt_y_pred, None
-            logs = await self.test_on_batch(
-                x=x_batch,
-                y=y_batch,
-                return_dict=True,
-                y_pred=y_pred,
-            )
-            callbacks.on_test_batch_end(step, logs)
-            if self.stop_evaluating:
-                break
-        logs = self.get_metrics_result()
+        try:
+            logs = {}
+            for step, iterator in epoch_iterator:
+                callbacks.on_test_batch_begin(step)
+                data = iterator[0]
+                x_batch, y_batch = data_adapter_utils.unpack_x_targets(data)
+                # Only the first step can consume the auto-build's predictions, and
+                # only once: taking it clears it, so every later batch predicts.
+                y_pred, prebuilt_y_pred = prebuilt_y_pred, None
+                logs = await self.test_on_batch(
+                    x=x_batch,
+                    y=y_batch,
+                    return_dict=True,
+                    y_pred=y_pred,
+                )
+                callbacks.on_test_batch_end(step, logs)
+                if self.stop_evaluating:
+                    break
+            logs = self.get_metrics_result()
+        except BaseException as e:
+            callbacks.on_test_error(e)
+            raise
         callbacks.on_test_end(logs)
         self._eval_inputs = None
 
@@ -1002,7 +1006,7 @@ class Trainer:
                 - A Python generator function yielding `(inputs, targets)`.
             batch_size (int): Integer or `None`.
                 Number of samples per batch of computation.
-                If unspecified, `batch_size` will default to 32.
+                If unspecified, each sample is its own batch (`1`).
                 Do not specify the `batch_size` if your input data `x` is a
                 `synalinks.utils.PyDataset`, `tf.data.Dataset`,
                 `torch.utils.data.DataLoader` or Python generator function
@@ -1047,16 +1051,20 @@ class Trainer:
 
         self.stop_predicting = False
         callbacks.on_predict_begin()
-        outputs = []
-        for step, iterator in epoch_iterator:
-            callbacks.on_predict_batch_begin(step)
-            data = iterator[0]
-            x_batch, _ = data_adapter_utils.unpack_x_y(data)
-            batch_outputs = await self.predict_on_batch(x_batch)
-            outputs.extend(batch_outputs)
-            callbacks.on_predict_batch_end(step, {"outputs": batch_outputs})
-            if self.stop_predicting:
-                break
+        try:
+            outputs = []
+            for step, iterator in epoch_iterator:
+                callbacks.on_predict_batch_begin(step)
+                data = iterator[0]
+                x_batch, _ = data_adapter_utils.unpack_x_y(data)
+                batch_outputs = await self.predict_on_batch(x_batch)
+                outputs.extend(batch_outputs)
+                callbacks.on_predict_batch_end(step, {"outputs": batch_outputs})
+                if self.stop_predicting:
+                    break
+        except BaseException as e:
+            callbacks.on_predict_error(e)
+            raise
         callbacks.on_predict_end()
         return np.array(outputs, dtype="object")
 
@@ -1110,13 +1118,7 @@ class Trainer:
                 y=val_y,
                 y_pred=y_pred,
             )
-            reduction = (
-                self._compile_reward.reduction
-                if self._compile_reward is not None
-                else "mean"
-            )
-            scalar_reward = rewards_module.reduce_rewards(rewards, reduction)
-            await self._reward_tracker.update_state(scalar_reward)
+            await self._reward_tracker.update_state(rewards)
             metrics = await self.compute_metrics(val_x, val_y, y_pred)
 
         if return_dict:
@@ -1166,13 +1168,14 @@ class Trainer:
         # (e.g. `callbacks.Monitor` logs them as per-trace assessments).
         self._per_sample_rewards = list(rewards)
         self._per_sample_targets = (
-            [None if t is None else t.get_json() for t in y] if y is not None else None
+            [
+                tree.map_structure(lambda t: None if t is None else t.get_json(), y_t)
+                for y_t in y
+            ]
+            if y is not None
+            else None
         )
-        reduction = (
-            self._compile_reward.reduction if self._compile_reward is not None else "mean"
-        )
-        scalar_reward = rewards_module.reduce_rewards(rewards, reduction)
-        await self._reward_tracker.update_state(scalar_reward)
+        await self._reward_tracker.update_state(rewards)
 
         metrics = await self.compute_metrics(x, y, y_pred)
 
@@ -1195,11 +1198,13 @@ class Trainer:
         # only. See synalinks.src.backend.common.op_scope; the active phase
         # is one of "inference", "reward", "optimizer", or None.
         with op_scope("inference", clock=self._phase_clock):
-            tasks = []
-            for inputs in x:
-                tasks.append(self(inputs, training=training))
-            y_pred = await asyncio.gather(*tasks)
-            return y_pred
+
+            async def run(index, inputs):
+                # Each task has its own context copy: no leak between samples.
+                SAMPLE_INDEX.set(index)
+                return await self(inputs, training=training)
+
+            return await asyncio.gather(*[run(i, inputs) for i, inputs in enumerate(x)])
 
     def get_compile_config(self):
         """Returns a serialized config with information for compiling the program.
@@ -1237,23 +1242,10 @@ class Trainer:
             return
         config = serialization_lib.deserialize_synalinks_object(config)
         self.compile(**config)
-        if hasattr(self, "optimizer") and self.built:
+        if self.optimizer is not None and self.built:
             # Create optimizer variables/programs.
             if not self.optimizer.built:
                 run_maybe_nested(self.optimizer.build(self.trainable_variables))
-
-    def _should_reward(self, epoch, validation_freq):
-        epoch = epoch + 1  # one-index the user-facing epoch.
-        if isinstance(validation_freq, int):
-            return epoch % validation_freq == 0
-        elif isinstance(validation_freq, list):
-            return epoch in validation_freq
-        else:
-            raise ValueError(
-                "Expected `validation_freq` to be a list or int. "
-                f"Received: validation_freq={validation_freq} of the "
-                f"type {type(validation_freq)}."
-            )
 
     def _get_metrics_result_or_logs(self, logs):
         """Returns program metrics as a dict if the keys match with input logs.
@@ -1305,12 +1297,8 @@ class Trainer:
 
     def _assert_compile_called(self, method_name=None):
         if not self.compiled:
-            msg = "You must call `compile()` before "
-            if metrics_module:
-                msg += "using the program."
-            else:
-                msg += f"calling `{method_name}()`."
-            raise ValueError(msg)
+            action = f"calling `{method_name}()`" if method_name else "using the program"
+            raise ValueError(f"You must call `compile()` before {action}.")
 
     def _auto_build(self, iterator=None, data_batch=None):
         """Build the program, if it is not.
@@ -1359,15 +1347,6 @@ class Trainer:
                 )
         self._post_build()
         return y_pred
-
-    def _assert_compile_called(self, method_name=None):
-        if not self.compiled:
-            msg = "You must call `compile()` before "
-            if metrics_module:
-                msg += "using the model."
-            else:
-                msg += f"calling `{method_name}()`."
-            raise ValueError(msg)
 
     def _should_eval(self, epoch, validation_freq):
         epoch = epoch + 1  # one-index the user-facing epoch.

@@ -23,10 +23,14 @@ from synalinks.src.backend import is_chat_messages
 from synalinks.src.modules.agents.function_calling_agent import FunctionCallingAgent
 from synalinks.src.modules.agents.utils.agents_utils import InputsSummary
 from synalinks.src.modules.agents.utils.agents_utils import call_tool
+from synalinks.src.modules.agents.utils.agents_utils import check_public_tool_name
+from synalinks.src.modules.agents.utils.agents_utils import discard_subagent_branch
+from synalinks.src.modules.agents.utils.agents_utils import spawn_subagents_on_forks
 from synalinks.src.modules.agents.utils.agents_utils import summarize_inputs
 from synalinks.src.modules.agents.utils.agents_utils import tool_message_content
 from synalinks.src.modules.core.tool import Tool
 from synalinks.src.modules.language_models import get as _get_lm
+from synalinks.src.modules.module import release_resource
 from synalinks.src.sandboxes.mirage_sandbox import MirageSandbox
 from synalinks.src.sandboxes.sandbox import Sandbox
 from synalinks.src.sandboxes.sandbox import TimeoutException
@@ -185,6 +189,8 @@ _JSON_TO_PY_TYPES = {
 
 def _annotation_from_schema(param_schema: dict) -> str:
     """Best-effort Python type annotation for a parameter's JSON schema."""
+    if "anyOf" in param_schema:
+        return " | ".join(_annotation_from_schema(s) for s in param_schema["anyOf"])
     json_type = param_schema.get("type")
     if isinstance(json_type, list):
         parts = []
@@ -353,8 +359,8 @@ def get_sandbox_functions_guidance(schema, tools) -> str:
                     param += f" = {param_schema.get('default')!r}"
                 params.append(param)
                 description = str(param_schema.get("description") or "").strip()
-                if any(
-                    k in param_schema for k in ("properties", "enum", "anyOf", "oneOf")
+                if any(k in param_schema for k in ("properties", "enum", "oneOf")) or any(
+                    set(s) - {"type"} for s in param_schema.get("anyOf", [])
                 ):
                     structural = {
                         k: v
@@ -629,23 +635,6 @@ requires and report concisely what you computed and changed.
 """.strip()
 
 
-def _subagent_answer(output) -> str:
-    """Extract a subagent's final answer text from its (schemaless) output."""
-    if output is None:
-        return ""
-    data = output.get_json() if hasattr(output, "get_json") else output
-    if isinstance(data, dict):
-        messages = data.get("messages")
-        if messages:
-            last = messages[-1]
-            content = last.get("content") if isinstance(last, dict) else None
-            if isinstance(content, str):
-                return content
-            return "" if content is None else json.dumps(content, ensure_ascii=False)
-        return json.dumps(data, ensure_ascii=False)
-    return str(data)
-
-
 @synalinks_export(
     [
         "synalinks.modules.RecursiveLanguageModelAgent",
@@ -767,7 +756,7 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
         final_instructions (str): Optional. Instructions for the final
             answer generator. Defaults to ``instructions``.
         temperature (float): Optional. Sampling temperature
-            (Default 0.0).
+            (Default None, the model's own default).
         max_tokens (int): Optional. Maximum number of tokens to generate.
             Default None (the model's own default; caps generation length).
         top_p (float): Optional. Nucleus sampling probability. Default None
@@ -860,9 +849,9 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
             advertised as ``def`` stubs in the prompt.
         skills (list): Optional. Folder paths (Agent Skill roots) whose skills
             are rendered for the agent as an ``<available_skills>`` prompt block
-            (see `FunctionCallingAgent`). The skill files must also be reachable
-            from the agent's sandbox (e.g. under ``workdir``) for their bodies to
-            be read on demand. Defaults to ``None``.
+            (see `FunctionCallingAgent`). The built-in ``read_skill`` tool reads
+            a skill's ``SKILL.md`` from these host folders on demand, so they
+            need not be reachable from the sandbox. Defaults to ``None``.
         sandbox (Sandbox): Optional. A pre-built ``Sandbox`` instance to
             reuse across calls. When supplied, the agent will not build
             its own sandbox at ``call()`` time and ``sandbox_type`` is
@@ -1052,7 +1041,20 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
         # (advertised as `def` stubs in the instructions) rather than as
         # native tool calls. Reject reserved helper names here, after the
         # base's public-name check.
-        reserved = self._reserved_tool_names()
+        # Reserved even when `recursive=False` or subagents are off, so tool
+        # naming stays stable across settings: a user tool cannot quietly shadow
+        # a helper that would reappear when a setting is flipped back on.
+        reserved = frozenset(
+            {
+                "submit",
+                "llm_query",
+                "llm_query_batched",
+                "run_python_code",
+                "spawn_subagents",
+                "merge_subagent",
+                "discard_subagent",
+            }
+        )
         for tool_name in self.tools:
             if tool_name in reserved:
                 raise ValueError(
@@ -1070,13 +1072,7 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
         # routinely try anyway and get `Unknown tool` back.
         self.native_tools = {}
         for tool in native_tools or []:
-            if tool.name.startswith("_"):
-                raise ValueError(
-                    f"Tool name {tool.name!r} starts with an underscore. "
-                    f"Tools exposed to the LM must have public names; "
-                    f"rename the function or pass an explicit `name=` to "
-                    f"Tool(...)."
-                )
+            check_public_tool_name(tool)
             if tool.name in reserved:
                 raise ValueError(
                     f"Tool name '{tool.name}' is reserved by {type(self).__name__}."
@@ -1100,54 +1096,6 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
         # `run_python_code` (built per call) is always available, so a user may
         # construct an RLM agent with no tools at all.
         return False
-
-    def _reserved_tool_names(self) -> frozenset:
-        """Names a user tool cannot collide with at construction time.
-
-        ``submit``, ``llm_query``, and ``llm_query_batched`` are always
-        reserved, even when ``recursive=False``, so that tool naming
-        stays stable across the two modes and a user tool can't quietly
-        shadow a helper name that would reappear if ``recursive`` is
-        flipped back on. The subagent helpers are reserved too, for the
-        same stability across ``max_subagent_depth`` settings.
-        """
-        return frozenset(
-            {
-                "submit",
-                "llm_query",
-                "llm_query_batched",
-                "run_python_code",
-                "spawn_subagents",
-                "merge_subagent",
-                "discard_subagent",
-            }
-        )
-
-    def _build_extra_call_tools(self) -> dict:
-        """Build the per-call recursive helpers when ``recursive=True``.
-
-        A fresh counter+lock is built on every invocation so concurrent
-        calls into the same agent instance get independent budgets.
-        Returns ``{}`` when ``recursive=False``.
-        """
-        if not self.recursive:
-            return {}
-        counter = {"value": 0}
-        lock = asyncio.Lock()
-        return {
-            "llm_query": _build_llm_query_tool(
-                self.sub_language_model,
-                self.max_llm_calls,
-                counter,
-                lock,
-            ),
-            "llm_query_batched": _build_llm_query_batched_tool(
-                self.sub_language_model,
-                self.max_llm_calls,
-                counter,
-                lock,
-            ),
-        }
 
     def _build_run_python_code_tool(self, sandbox):
         """Build the lone tool the LM can call.
@@ -1215,8 +1163,6 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
         a handle ``counter``, and ``repl_state`` tracking the single REPL
         adoption allowed per turn.
         """
-        from synalinks.src.modules.core.input_module import Input
-        from synalinks.src.programs.program import Program
 
         async def spawn_subagents(tasks: List[str]) -> dict:
             """Run subagents in parallel, each on an isolated fork of the sandbox.
@@ -1241,19 +1187,13 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
                 is empty.
             """
             prompts = [str(t) for t in (tasks or [])]
-            if not prompts:
-                return {"error": "no tasks provided"}
-
-            async def run_one(index, prompt):
-                # Subagents inherit the parent's confinement (``confine=None``):
-                # when this sandbox is confined, the subagent is confined to its
-                # OWN fork (host hidden, network cut, isolated filesystem, and
-                # the parent's egress/mount/seccomp posture); when the parent
-                # runs unconfined, so does the subagent.
-                (fork,) = await sandbox.fork(name=f"{self.name}_sub{index}", confine=None)
-                if isinstance(fork, Exception):
-                    raise fork
-                subagent = RecursiveLanguageModelAgent(
+            # Handles are reserved up front so concurrent spawns never share one.
+            start = counter[0]
+            counter[0] += len(prompts)
+            return await spawn_subagents_on_forks(
+                sandbox,
+                prompts,
+                lambda index, fork: RecursiveLanguageModelAgent(
                     language_model=self.sub_language_model,
                     sub_language_model=self.sub_language_model,
                     sandbox=fork,
@@ -1273,49 +1213,11 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
                     return_inputs_with_trajectory=False,
                     autonomous=True,
                     name=f"{self.name}_sub{index}",
-                )
-                # Run through a Program (the canonical path): it builds once
-                # against a symbolic Input and gets the standard lifecycle.
-                inp = Input(data_model=ChatMessages)
-                out = await subagent(inp)
-                program = Program(
-                    inputs=inp, outputs=out, name=f"{self.name}_sub{index}_prog"
-                )
-                messages = ChatMessages(
-                    messages=[ChatMessage(role=ChatRole.USER, content=prompt)]
-                )
-                result = await program(messages)
-                return fork, _subagent_answer(result)
-
-            results = await asyncio.gather(
-                *(run_one(i, p) for i, p in enumerate(prompts)),
-                return_exceptions=True,
+                ),
+                name=self.name,
+                registry=registry,
+                start=start,
             )
-            report = []
-            for prompt, res in zip(prompts, results):
-                handle = f"subagent_{counter[0]}"
-                counter[0] += 1
-                if isinstance(res, Exception):
-                    report.append(
-                        {
-                            "handle": handle,
-                            "task": prompt,
-                            "error": f"{type(res).__name__}: {res}",
-                        }
-                    )
-                    continue
-                fork, answer = res
-                registry[handle] = fork
-                report.append(
-                    {
-                        "handle": handle,
-                        "task": prompt,
-                        "result": answer,
-                        "diff": fork.diff(),
-                        "patch": fork.patch(),
-                    }
-                )
-            return {"subagents": report}
 
         async def merge_subagent(
             handle: str,
@@ -1373,9 +1275,7 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
                 dict: ``{discarded: handle}``, or ``error`` for an unknown
                 handle.
             """
-            if registry.pop(handle, None) is None:
-                return {"error": f"unknown subagent handle: {handle!r}"}
-            return {"discarded": handle}
+            return discard_subagent_branch(registry, handle)
 
         return {
             "spawn_subagents": Tool(spawn_subagents, name="spawn_subagents"),
@@ -1392,7 +1292,17 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
         call_tools = dict(self.tools)
         submit_holder = {"value": None}
         call_tools["submit"] = _build_submit_tool(self.schema, submit_holder)
-        call_tools.update(self._build_extra_call_tools())
+        if self.recursive:
+            # A fresh counter and lock per call: concurrent calls into the same
+            # agent get independent `max_llm_calls` budgets.
+            counter = {"value": 0}
+            lock = asyncio.Lock()
+            call_tools["llm_query"] = _build_llm_query_tool(
+                self.sub_language_model, self.max_llm_calls, counter, lock
+            )
+            call_tools["llm_query_batched"] = _build_llm_query_batched_tool(
+                self.sub_language_model, self.max_llm_calls, counter, lock
+            )
 
         if is_chat_messages(inputs):
             trajectory = inputs
@@ -1414,77 +1324,95 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
         # caller (or the agent's owner) keep REPL state alive across calls; the
         # third is the stateless-per-call default. A freshly built sandbox is
         # seeded from `workdir` when one is set.
+        # A sandbox built here is this call's own: `_end_call` closes it.
+        owned = None
         if sandbox is None:
             if self.sandbox is not None:
                 sandbox = self.sandbox
             elif self.workdir is not None:
-                sandbox = self.sandbox_type(workdir=self.workdir, timeout=self.timeout)
+                sandbox = owned = self.sandbox_type(
+                    workdir=self.workdir, timeout=self.timeout
+                )
             else:
-                sandbox = self.sandbox_type(timeout=self.timeout)
+                sandbox = owned = self.sandbox_type(timeout=self.timeout)
 
-        if self._file_tools_enabled:
-            for name in _FILE_TOOL_NAMES:
-                if name not in call_tools and name not in self.native_tools:
-                    call_tools[name] = Tool(getattr(sandbox, name))
-
-        # The per-turn snippet is delivered as a native `run_python_code` tool
-        # call, the only tool the LM can call, wrapping the sandbox's own
-        # `run_python_code`. The sandbox-side tools (submit, llm_query, user
-        # tools) are NOT exposed to the LM; they live inside the sandbox as
-        # plain synchronous functions (advertised in the instructions). Bind
-        # them onto the sandbox so every `run_python_code` snippet can reach them.
-        external_functions = {
-            name: _adapt_tool_for_sandbox(t) for name, t in call_tools.items()
-        }
-        sandbox.bind_functions(external_functions)
-        # Persist the full input payload as `inputs` in the sandbox namespace.
-        # The per-run `inputs=` binding does not persist, so copy it into a real
-        # variable once; every snippet then reads it via `inputs[field]`. The
-        # name is also PINNED (``__rlm_pinned__``): the sandbox re-asserts it at
-        # the start of every run, so a snippet that assigns over ``inputs`` —
-        # LLM-written code does — breaks only itself, not the rest of the call.
         try:
-            bind = await sandbox.run_code(
-                "inputs = _rlm_inputs\n__rlm_pinned__ = {'inputs': _rlm_inputs}",
-                inputs={"_rlm_inputs": inputs_json},
-            )
-        except TimeoutException as exc:
-            raise RuntimeError(
-                f"failed to bind `inputs` into the sandbox: {exc}"
-            ) from exc
-        if bind.error:
-            raise RuntimeError(
-                "failed to bind `inputs` into the sandbox: "
-                f"{bind.error.name}: {bind.error.value}"
-            )
-        run_tool = self._build_run_python_code_tool(sandbox)
+            if self._file_tools_enabled:
+                for name in _FILE_TOOL_NAMES:
+                    if name not in call_tools and name not in self.native_tools:
+                        call_tools[name] = Tool(getattr(sandbox, name))
 
-        # Subagent tools (spawn / merge / discard) are *native* tools the LM
-        # calls directly alongside run_python_code, never from inside a
-        # snippet, so the REPL is idle when they fork/merge it. Built fresh per
-        # call with a private fork registry and a single-REPL-adoption guard.
-        subagent_registry = {}
-        extra_native_tools = {}
-        if self._subagents_enabled:
-            extra_native_tools = self._build_subagent_tools(
-                sandbox, subagent_registry, [0], {"adopted": False}
-            )
-        # User-supplied `native_tools` join them: same dispatch path, same
-        # provider schema, same `Unknown tool` message listing what is
-        # callable. They are deliberately absent from `call_tools`, so they
-        # are neither bound into the sandbox namespace nor advertised in the
-        # instructions as snippet-reachable.
-        extra_native_tools = {**extra_native_tools, **self.native_tools}
+            # The per-turn snippet is delivered as a native `run_python_code` tool
+            # call, the only tool the LM can call, wrapping the sandbox's own
+            # `run_python_code`. The sandbox-side tools (submit, llm_query, user
+            # tools) are NOT exposed to the LM; they live inside the sandbox as
+            # plain synchronous functions (advertised in the instructions). Bind
+            # them onto the sandbox so every `run_python_code` snippet can reach them.
+            external_functions = {
+                name: _adapt_tool_for_sandbox(t) for name, t in call_tools.items()
+            }
+            sandbox.bind_functions(external_functions)
+            # Persist the full input payload as `inputs` in the sandbox namespace.
+            # The per-run `inputs=` binding does not persist, so copy it into a real
+            # variable once; every snippet then reads it via `inputs[field]`. The
+            # name is also PINNED (``__rlm_pinned__``): the sandbox re-asserts it at
+            # the start of every run, so a snippet that assigns over ``inputs`` —
+            # LLM-written code does — breaks only itself, not the rest of the call.
+            try:
+                bind = await sandbox.run_code(
+                    "inputs = _rlm_inputs\n__rlm_pinned__ = {'inputs': _rlm_inputs}",
+                    inputs={"_rlm_inputs": inputs_json},
+                )
+            except TimeoutException as exc:
+                raise RuntimeError(
+                    f"failed to bind `inputs` into the sandbox: {exc}"
+                ) from exc
+            if bind.error:
+                raise RuntimeError(
+                    "failed to bind `inputs` into the sandbox: "
+                    f"{bind.error.name}: {bind.error.value}"
+                )
+            run_tool = self._build_run_python_code_tool(sandbox)
 
-        ctx = {
-            "sandbox": sandbox,
-            "run_tool": run_tool,
-            "extra_native_tools": extra_native_tools,
-            "submit_holder": submit_holder,
-            "native_tools": [run_tool, *extra_native_tools.values()],
-            "submitted_final": None,
-        }
+            # Subagent tools (spawn / merge / discard) are *native* tools the LM
+            # calls directly alongside run_python_code, never from inside a
+            # snippet, so the REPL is idle when they fork/merge it. Built fresh per
+            # call with a private fork registry and a single-REPL-adoption guard.
+            subagent_registry = {}
+            extra_native_tools = {}
+            if self._subagents_enabled:
+                extra_native_tools = self._build_subagent_tools(
+                    sandbox, subagent_registry, [0], {"adopted": False}
+                )
+            # User-supplied `native_tools` join them: same dispatch path, same
+            # provider schema, same `Unknown tool` message listing what is
+            # callable. They are deliberately absent from `call_tools`, so they
+            # are neither bound into the sandbox namespace nor advertised in the
+            # instructions as snippet-reachable.
+            extra_native_tools = {**extra_native_tools, **self.native_tools}
+
+            ctx = {
+                "sandbox": sandbox,
+                "run_tool": run_tool,
+                "extra_native_tools": extra_native_tools,
+                "submit_holder": submit_holder,
+                "native_tools": [run_tool, *extra_native_tools.values()],
+                "submitted_final": None,
+                "owned_sandbox": owned,
+            }
+        except BaseException:
+            if owned is not None:
+                await release_resource(owned)
+            raise
         return trajectory, ctx
+
+    async def _end_call(self, ctx):
+        # The sandbox built for this call (none when one was passed to the
+        # call or the constructor: that one is its owner's to close).
+        owned = ctx.get("owned_sandbox")
+        if owned is not None:
+            ctx["owned_sandbox"] = None
+            await release_resource(owned)
 
     def _native_tools(self, ctx):
         # The LM calls `run_python_code`, the subagent tools, and any tool
@@ -1492,8 +1420,16 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
         # is reachable from inside the sandbox instead, not as a native call.
         return ctx["native_tools"]
 
-    def _requires_tools(self):
+    # RLM answers through `submit()` inside a snippet, its own output tool: no
+    # `final_answer` tool, and a step's text is never the answer.
+    def _is_answer(self, step):
         return False
+
+    def _output_tool_schemas(self):
+        return None
+
+    def _take_output_call(self, native_tool_calls, agent_messages):
+        return None, native_tool_calls
 
     def _on_empty_generation(self, agent_messages, ctx):
         # RLM simply stops the loop on an empty generation (no message added).
@@ -1625,8 +1561,7 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
                 )
                 return self._wrap_trajectory(agent_messages)
         else:
-            # Declared but forbidden tools: a leftover call is parsed, not leaked as text.
-            final_result = await self._final_answer(trajectory, self._native_tools(ctx))
+            final_result = await self.final_generator(trajectory)
             if not self.schema:
                 # Schemaless fallback: the final generator emits a ChatMessage.
                 if final_result:
@@ -1663,6 +1598,11 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
         # only the tool's signature/docstring shape the prompt.
         spec_tool = self._build_run_python_code_tool(None)
         _ = await self.tool_calls_generator(generator_inputs, tools=[spec_tool])
+        # The final generator is built in every mode, whether or not the
+        # output spec below is derived from it: interactive mode calls it at
+        # runtime on submit, and its variables must exist for saving,
+        # loading and training regardless.
+        final_result = await self.final_generator(inputs)
         if not self.autonomous:
             # Interactive mode: the common case is returning the trajectory.
             # When the LM emits empty code the runtime returns the final
@@ -1674,7 +1614,6 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
         if not self.schema:
             # Schemaless autonomous: final generator produces a ChatMessage
             # appended to the trajectory; output spec is ChatMessages.
-            _ = await self.final_generator(inputs)
             return SymbolicDataModel(
                 schema=ChatMessages.get_schema(),
                 name=self.name,
@@ -1691,7 +1630,7 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
                 ),
                 name=self.name,
             )
-        return await self.final_generator(inputs)
+        return final_result
 
     def get_config(self):
         config = super().get_config()
@@ -1711,6 +1650,10 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
                     if self.sandbox is not None
                     else None
                 ),
+                "native_tools": [
+                    serialization_lib.serialize_synalinks_object(tool)
+                    for tool in self.native_tools.values()
+                ],
             }
         )
         return config
@@ -1734,4 +1677,8 @@ class RecursiveLanguageModelAgent(FunctionCallingAgent):
             )
         else:
             config.pop("sandbox", None)
+        config["native_tools"] = [
+            serialization_lib.deserialize_synalinks_object(tool)
+            for tool in config.pop("native_tools", [])
+        ] or None
         return super().from_config(config)

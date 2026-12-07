@@ -4,7 +4,9 @@ from synalinks.src import testing
 from synalinks.src.sandboxes.sandbox import Execution
 from synalinks.src.sandboxes.sandbox import ExecutionError
 from synalinks.src.sandboxes.sandbox import ExecutionResult
+from synalinks.src.sandboxes.sandbox import InvalidArgumentException
 from synalinks.src.sandboxes.sandbox import Logs
+from synalinks.src.sandboxes.sandbox import Paginator
 from synalinks.src.sandboxes.sandbox import Result
 from synalinks.src.sandboxes.sandbox import Sandbox
 
@@ -26,6 +28,29 @@ class _EchoSandbox(Sandbox):
 
 
 class SandboxBaseTest(testing.TestCase):
+    def test_paginator_rejects_non_positive_limit(self):
+        # Regression #254: limit=0 kept has_next True with empty pages forever.
+        for limit in (0, -1):
+            with self.assertRaises(InvalidArgumentException):
+                Paginator(lambda: ["a"], limit=limit)
+
+    async def test_aclose_kills_the_sandbox_once(self):
+        sandbox = await _EchoSandbox.create()
+        await sandbox.aclose()
+        await sandbox.aclose()
+        self.assertFalse(await sandbox.is_running())
+        self.assertNotIn(sandbox.sandbox_id, Sandbox.live_sandboxes)
+
+    async def test_close_kills_the_sandbox_without_awaiting(self):
+        sandbox = await _EchoSandbox.create()
+        await sandbox.set_timeout(3600)
+        timer = sandbox.lifetime_timer
+        sandbox.close()
+        sandbox.close()
+        self.assertFalse(await sandbox.is_running())
+        self.assertNotIn(sandbox.sandbox_id, Sandbox.live_sandboxes)
+        self.assertTrue(timer.cancelled())
+
     async def test_create_builds_the_subclass(self):
         # E2B's `timeout` is the sandbox lifetime; other keyword arguments go
         # to the constructor.

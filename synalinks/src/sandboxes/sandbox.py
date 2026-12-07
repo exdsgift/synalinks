@@ -825,7 +825,8 @@ class Paginator:
 
     Args:
         items (callable): Returns the full, ordered listing.
-        limit (int): Optional. Page size; ``None`` returns everything at once.
+        limit (int): Optional. Page size, at least 1; ``None`` returns
+            everything at once.
         next_token (str): Optional. Where to resume, from a previous page.
     """
 
@@ -835,6 +836,8 @@ class Paginator:
         limit: Optional[int] = None,
         next_token: Optional[str] = None,
     ):
+        if limit is not None and limit < 1:
+            raise InvalidArgumentException(f"limit must be at least 1, got {limit}")
         self.items = items
         self.limit = limit
         self.token = next_token
@@ -1730,14 +1733,27 @@ class Sandbox(SynalinksSaveable):
         """``None``: a local sandbox makes no API connection."""
         return None
 
+    def ensure_running(self) -> None:
+        """Raise `SandboxNotRunningException` if the sandbox was killed (or its
+        lifetime ran out) or is paused, as E2B rejects calls on such a sandbox.
+        `run_code`, `files` and `commands` go through it."""
+        if getattr(self, "killed", False):
+            raise SandboxNotRunningException(f"Sandbox {self.identifier} was killed")
+        if self.state == SandboxState.PAUSED:
+            raise SandboxNotRunningException(
+                f"Sandbox {self.identifier} is paused; `connect` resumes it"
+            )
+
     @property
     def files(self) -> Filesystem:
         """The filesystem namespace (E2B's ``Filesystem``)."""
+        self.ensure_running()
         return self.filesystem_class(self)
 
     @property
     def commands(self) -> Commands:
         """The shell namespace (E2B's ``Commands``)."""
+        self.ensure_running()
         return self.commands_class(self)
 
     @property
@@ -1781,6 +1797,24 @@ class Sandbox(SynalinksSaveable):
         Sandbox.live_sandboxes.pop(self.identifier, None)
         await self.release()
         return True
+
+    async def aclose(self) -> None:
+        """Shut the sandbox down, as ``kill`` does. Idempotent."""
+        await self.kill()
+
+    def close(self) -> None:
+        """Best-effort, synchronous ``aclose`` for code that cannot await.
+
+        Marks the sandbox dead and releases what can be released without a
+        coroutine. Unlike ``aclose`` it leaves background commands running, so
+        prefer ``aclose`` wherever a coroutine can be awaited. Backends with
+        resources override this. Idempotent.
+        """
+        self.killed = True
+        timer = getattr(self, "lifetime_timer", None)
+        if timer is not None:
+            timer.cancel()
+        Sandbox.live_sandboxes.pop(getattr(self, "identifier", None), None)
 
     @request_deadline
     async def is_running(self, request_timeout: Optional[float] = None) -> bool:
@@ -2203,10 +2237,11 @@ class Sandbox(SynalinksSaveable):
     ) -> Execution:
         """Execute ``code`` and return an `Execution` (E2B's ``run_code``).
 
-        Implementations should route their result through `record_run` so the
-        snippet lands in `history`, deliver the callbacks through `notify`,
-        and expose `functions` (merged with any per-call
-        ``external_functions``) as callables inside the sandbox.
+        Implementations should call `ensure_running` first, route their
+        result through `record_run` so the snippet lands in `history`,
+        deliver the callbacks through `notify`, and expose `functions`
+        (merged with any per-call ``external_functions``) as callables inside
+        the sandbox.
 
         Args:
             code (str): The source to run.
@@ -2237,6 +2272,7 @@ class Sandbox(SynalinksSaveable):
         """
         if type(self).run is Sandbox.run:
             raise NotImplementedError("Sandbox subclasses must implement `run_code`.")
+        self.ensure_running()
         # A backend written before `run_code` existed implements `run` and
         # returns the old `ExecutionResult`.
         old = await self.run(code, inputs=inputs, external_functions=external_functions)
@@ -2576,7 +2612,8 @@ class Sandbox(SynalinksSaveable):
         """Look at an image file from the sandbox filesystem.
 
         The image is shown to you with the result, e.g. a chart a script
-        saved. A large image is scaled down to what you can read.
+        saved with `plt.savefig`. A large image is scaled down to what you
+        can read.
 
         Args:
             path (str): Absolute virtual path of the image, e.g.
@@ -2685,6 +2722,3 @@ class Sandbox(SynalinksSaveable):
             sandbox has no filesystem.
         """
         return {"error": "this sandbox has no filesystem"}
-
-    def _obj_type(self):
-        return "Sandbox"

@@ -17,6 +17,7 @@ from synalinks.src.modules.language_models import LanguageModel
 from synalinks.src.rewards.deep_agent_as_judge import DeepAgentAsJudge
 from synalinks.src.rewards.deep_agent_as_judge import DeepAgentAsJudgeProgram
 from synalinks.src.sandboxes.mirage_sandbox import MirageSandbox
+from synalinks.src.sandboxes.sandbox import Sandbox
 from synalinks.src.saving.object_registration import register_synalinks_serializable
 
 
@@ -83,8 +84,8 @@ class DeepAgentAsJudgeTest(testing.TestCase):
                         "name": "run_bash",
                         "arguments": {
                             "command": (
-                                "cat /inputs.json | python3 -c \"import json, sys; "
-                                "exec(json.load(sys.stdin)['code'])\""
+                                'cat /inputs.json | python3 -c "import json, sys; '
+                                "exec(json.load(sys.stdin)['output_code'])\""
                             )
                         },
                     }
@@ -137,10 +138,11 @@ class DeepAgentAsJudgeTest(testing.TestCase):
                         "name": "run_bash",
                         "arguments": {
                             "command": (
-                                "cat /inputs.json | python3 -c \"import json, sys; "
-                                "print(json.load(sys.stdin)['code'])\" > /solution.py"
+                                'cat /inputs.json | python3 -c "import json, sys; '
+                                "print(json.load(sys.stdin)['output_code'])\""
+                                " > /solution.py"
                                 " && cat /solution.py /test_solution.py | python3 -c "
-                                "\"import sys; exec(sys.stdin.read())\""
+                                '"import sys; exec(sys.stdin.read())"'
                             )
                         },
                     }
@@ -257,7 +259,7 @@ class DeepAgentAsJudgeTest(testing.TestCase):
         await sandbox.write_file("/scratch.txt", "left over")
         await reward(y_true=Solution(code="a"), y_pred=Solution(code="b"))
         # ...is gone, while the workdir seed is back.
-        self.assertFalse((await sandbox.read_file("/scratch.txt")).get("ok", False))
+        self.assertIn("error", await sandbox.read_file("/scratch.txt"))
         self.assertEqual(
             (await sandbox.read_file("/seed.txt"))["content"], "from the workdir"
         )
@@ -269,6 +271,46 @@ class DeepAgentAsJudgeTest(testing.TestCase):
         await sandbox.write_file("/scratch.txt", "kept")
         await reward(y_true=Solution(code="a"), y_pred=Solution(code="b"))
         self.assertEqual((await sandbox.read_file("/scratch.txt"))["content"], "kept")
+
+    async def test_deep_agent_as_judge_concurrent_samples_are_isolated(self):
+        import asyncio
+
+        listings = []
+
+        async def fake_completion(*args, **kwargs):
+            text = json.dumps(kwargs["messages"])
+            tools = [m for m in kwargs["messages"] if m.get("role") == "tool"]
+            if not tools:
+                if "AAA" in text:
+                    name, arguments = "write_file", {
+                        "path": "/notes_A.txt",
+                        "content": "A",
+                    }
+                else:
+                    await asyncio.sleep(0.2)
+                    name, arguments = "list_files", {}
+                return _lm_response(
+                    content="step", tool_calls=[{"name": name, "arguments": arguments}]
+                )
+            if "BBB" in text:
+                listings.append(tools[-1]["content"])
+            if "AAA" in text:
+                await asyncio.sleep(0.5)
+            if kwargs.get("tools"):
+                return _lm_response(content="done")
+            return _lm_response(content='{"critique": "ok", "reward": 20}')
+
+        reward = DeepAgentAsJudge(
+            language_model=LanguageModel(model="ollama/mistral"), max_iterations=2
+        )
+        with patch("litellm.acompletion", side_effect=fake_completion):
+            await asyncio.gather(
+                reward(y_true=None, y_pred=Solution(code="AAA")),
+                reward(y_true=None, y_pred=Solution(code="BBB")),
+            )
+        await reward.close()
+        self.assertTrue(listings)
+        self.assertNotIn("notes_A", listings[0])
 
     @patch("litellm.acompletion")
     async def test_deep_agent_as_judge_supplied_sandbox(self, mock_completion):
@@ -369,3 +411,85 @@ class DeepAgentAsJudgeTest(testing.TestCase):
         self.assertIs(restored.program.score_type, Rating10)
         self.assertIs(rewards.ALL_OBJECTS_DICT["deepagentasjudge"], DeepAgentAsJudge)
         self.assertIs(rewards.ALL_OBJECTS_DICT["deep_agent_as_judge"], DeepAgentAsJudge)
+
+
+class DeepAgentAsJudgeCloseTest(testing.TestCase):
+    async def test_closing_a_program_closes_the_judge_it_was_compiled_with(self):
+        from synalinks.src.modules.core.generator import Generator
+        from synalinks.src.modules.core.input_module import Input
+        from synalinks.src.programs import Program
+
+        class Q(DataModel):
+            question: str
+
+        class A(DataModel):
+            answer: str
+
+        lm = LanguageModel(model="ollama/mistral")
+        judge = DeepAgentAsJudge(language_model=lm)
+        sandbox = judge.program.agent.sandbox
+        inputs = Input(data_model=Q)
+        program = Program(
+            inputs=inputs,
+            outputs=await Generator(data_model=A, language_model=lm)(inputs),
+        )
+        program.compile(reward=judge)
+        self.assertIn(sandbox.identifier, Sandbox.live_sandboxes)
+        await program.close()
+        self.assertTrue(sandbox.killed)
+        self.assertNotIn(sandbox.identifier, Sandbox.live_sandboxes)
+
+    async def test_a_program_compiled_but_never_run_closes_too(self):
+        from synalinks.src import metrics
+        from synalinks.src.modules.core.generator import Generator
+        from synalinks.src.modules.core.input_module import Input
+        from synalinks.src.programs import Program
+
+        class Q(DataModel):
+            question: str
+
+        class A(DataModel):
+            answer: str
+
+        lm = LanguageModel(model="ollama/mistral")
+        judge = DeepAgentAsJudge(language_model=lm)
+        inputs = Input(data_model=Q)
+        program = Program(
+            inputs=inputs,
+            outputs=await Generator(data_model=A, language_model=lm)(inputs),
+        )
+        program.compile(reward=judge, metrics=[metrics.MeanMetricWrapper(judge)])
+        await program.close()
+        self.assertTrue(judge.program.agent.sandbox.killed)
+
+    async def test_a_metric_judge_is_kept_and_closed_with_the_program(self):
+        # `compile` clones the metric but keeps its judge: no sandbox is built,
+        # and the judge is closed with the program, like a compiled reward.
+        from synalinks.src import metrics
+        from synalinks.src.modules.core.generator import Generator
+        from synalinks.src.modules.core.input_module import Input
+        from synalinks.src.programs import Program
+
+        class Q(DataModel):
+            question: str
+
+        class A(DataModel):
+            answer: str
+
+        lm = LanguageModel(model="ollama/mistral")
+        metric = metrics.MeanMetricWrapper(
+            DeepAgentAsJudge(language_model=lm, max_iterations=3), name="judged"
+        )
+        live = set(Sandbox.live_sandboxes)
+        inputs = Input(data_model=Q)
+        program = Program(
+            inputs=inputs,
+            outputs=await Generator(data_model=A, language_model=lm)(inputs),
+        )
+        program.compile(metrics=[metric])
+        self.assertEqual(set(Sandbox.live_sandboxes) - live, set())
+        (clone,) = program._compile_metrics._user_metrics
+        self.assertIs(clone._fn, metric._fn)
+        await program.close()
+        self.assertNotIn(metric._fn.program.agent.sandbox, Sandbox.live_sandboxes)
+        await metric.close()

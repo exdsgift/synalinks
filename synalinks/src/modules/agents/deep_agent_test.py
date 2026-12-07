@@ -1,5 +1,6 @@
 # License Apache 2.0: (c) 2025-2026 Yoan Sallami (Synalinks Team)
 
+import asyncio
 import json
 import os
 import shutil
@@ -12,10 +13,14 @@ from synalinks.src import testing
 from synalinks.src.backend import ChatMessages
 from synalinks.src.backend import DataModel
 from synalinks.src.modules.agents.deep_agent import DeepAgent
+from synalinks.src.modules.agents.function_calling_agent import FunctionCallingAgent
 from synalinks.src.modules.core.input_module import Input
 from synalinks.src.modules.core.tool import Tool
 from synalinks.src.modules.language_models import LanguageModel
 from synalinks.src.programs import Program
+from synalinks.src.sandboxes.mirage_sandbox import ForkSnapshot
+from synalinks.src.sandboxes.mirage_sandbox import MirageSandbox
+from synalinks.src.sandboxes.sandbox import Sandbox
 
 
 async def stamp_now(label: str):
@@ -160,23 +165,22 @@ class DeepAgentInstantiationTest(testing.TestCase):
             },
         )
 
-    @patch.object(LanguageModel, "supports_audio", return_value=True)
+    @patch("litellm.acompletion")
+    @patch.object(LanguageModel, "supports_audio", return_value=False)
     @patch.object(LanguageModel, "supports_vision", return_value=True)
-    async def test_media_tools_follow_the_model_capabilities(self, vision, audio):
+    async def test_media_tools_join_at_the_first_call(self, vision, audio, completion):
+        completion.side_effect = lambda *a, **k: _lm_response(content="ok")
         lm = LanguageModel(model="ollama/gemma3")
         agent = DeepAgent(language_model=lm, name="media")
-        self.assertIn("read_image", agent.tools)
-        self.assertIn("read_audio", agent.tools)
-        self.assertIn("read_image", agent.instructions)
-        self.assertIn("read_audio", agent.instructions)
-        audio.return_value = False
-        agent = DeepAgent(language_model=lm, name="images_only")
+        self.assertNotIn("read_image", agent.tools)
+        self.assertNotIn("read_image", agent.instructions)
+
+        await agent.call(ChatMessages(messages=[]))
+        await agent.call(ChatMessages(messages=[]))
+
         self.assertIn("read_image", agent.tools)
         self.assertNotIn("read_audio", agent.tools)
-        self.assertNotIn("read_audio", agent.instructions)
-        subagent = DeepAgent(language_model=lm, _subagent_depth=1, name="sub")
-        self.assertIn("read_image", subagent.instructions)
-        self.assertIn("subagent", subagent.instructions)
+        self.assertEqual(vision.await_count, 1)
 
     async def test_agent_appends_user_tools(self):
         wd = self._workdir()
@@ -353,6 +357,8 @@ class DeepAgentSubagentTest(testing.TestCase):
         restored = DeepAgent.from_config(config)
         self.assertEqual(restored.max_subagent_depth, 2)
         self.assertTrue(restored._subagents_enabled)
+        # Guidance is appended idempotently, not doubled on round-trip.
+        self.assertEqual(restored.instructions, agent.instructions)
 
     async def test_merge_subagent_applies_fork_changes(self):
         agent = DeepAgent(language_model=self._lm(), max_subagent_depth=1, name="m")
@@ -361,7 +367,7 @@ class DeepAgentSubagentTest(testing.TestCase):
         (fork,) = await agent.sandbox.fork()
         await fork.write_file("/new.txt", "child")
         await fork.write_file("/keep.txt", "edited by child")
-        agent._subagents["subagent_0"] = fork
+        agent._call_state["subagents"]["subagent_0"] = fork
 
         report = await agent.merge_subagent("subagent_0")
         self.assertCountEqual(report["written"], ["/keep.txt", "/new.txt"])
@@ -376,7 +382,7 @@ class DeepAgentSubagentTest(testing.TestCase):
         (fork,) = await agent.sandbox.fork()
         await fork.write_file("/wanted.txt", "yes")
         await fork.write_file("/skipped.txt", "no")
-        agent._subagents["subagent_0"] = fork
+        agent._call_state["subagents"]["subagent_0"] = fork
 
         report = await agent.merge_subagent("subagent_0", paths=["/wanted.txt"])
         self.assertEqual(report["written"], ["/wanted.txt"])
@@ -389,11 +395,11 @@ class DeepAgentSubagentTest(testing.TestCase):
 
     async def test_discard_subagent_drops_branch(self):
         agent = DeepAgent(language_model=self._lm(), max_subagent_depth=1, name="d")
-        agent._subagents["subagent_0"] = (await agent.sandbox.fork())[0]
+        agent._call_state["subagents"]["subagent_0"] = (await agent.sandbox.fork())[0]
         self.assertEqual(
             await agent.discard_subagent("subagent_0"), {"discarded": "subagent_0"}
         )
-        self.assertNotIn("subagent_0", agent._subagents)
+        self.assertNotIn("subagent_0", agent._call_state["subagents"])
 
     async def test_spawn_subagents_empty(self):
         agent = DeepAgent(language_model=self._lm(), max_subagent_depth=1, name="e")
@@ -419,19 +425,33 @@ class DeepAgentSubagentTest(testing.TestCase):
             self.assertEqual(s["diff"], {"written": [], "deleted": []})
             self.assertIsInstance(s["result"], str)
         # Forks are registered for later merge; parent filesystem is untouched.
-        self.assertEqual(set(agent._subagents), {"subagent_0", "subagent_1"})
+        self.assertEqual(
+            set(agent._call_state["subagents"]), {"subagent_0", "subagent_1"}
+        )
         self.assertEqual(agent.sandbox.changes()["written"], ["/parent.txt"])
 
-    @patch("litellm.acompletion")
-    async def test_subagent_handles_reset_each_call(self, mock_completion):
-        # Handles from one turn must not leak into the next.
-        mock_completion.side_effect = lambda *a, **k: _lm_response(content="ok")
-        agent = DeepAgent(language_model=self._lm(), max_subagent_depth=1, name="reset")
-        await agent.spawn_subagents(["a"])
-        self.assertEqual(set(agent._subagents), {"subagent_0"})
-        # A new turn clears the registry and restarts handle numbering.
-        await agent.call(ChatMessages(messages=[]))
-        self.assertEqual(agent._subagents, {})
+    async def test_concurrent_calls_get_their_own_state(self):
+        # Batched predict / evaluate run calls concurrently: each sees only its
+        # own subagent handles and inputs file, never a previous call's.
+        agent = DeepAgent(language_model=self._lm(), max_subagent_depth=1, name="conc")
+        agent._call_state["subagents"]["stale"] = None
+
+        class Doc(DataModel):
+            q: str
+
+        async def fake_call(self_, inputs, training=False):
+            self_._call_state["subagents"][inputs.get("inputs_file")] = None
+            await asyncio.sleep(0.01)
+            read = await self_.sandbox.read_file(inputs.get("inputs_file"))
+            return set(self_._call_state["subagents"]), json.loads(read["content"])["q"]
+
+        with patch.object(FunctionCallingAgent, "call", fake_call):
+            a, b = await asyncio.gather(agent.call(Doc(q="A")), agent.call(Doc(q="B")))
+            again = await agent.call(Doc(q="C"))
+        self.assertEqual(a, ({"inputs.json"}, "A"))
+        self.assertEqual(b, ({"inputs.1.json"}, "B"))
+        self.assertEqual(again, ({"inputs.json"}, "C"))
+        agent.sandbox.close()
 
     @patch("litellm.acompletion")
     async def test_spawn_then_merge_a_writing_subagent(self, mock_completion):
@@ -467,3 +487,43 @@ class DeepAgentSubagentTest(testing.TestCase):
         self.assertEqual(
             (await agent.sandbox.read_file("/sub.txt"))["content"], "from sub"
         )
+
+
+class DeepAgentSandboxLifecycleTest(testing.TestCase):
+    """The agent closes the sandbox it built, never one it was handed.
+
+    A subagent's fork is closed as soon as the subagent is done.
+    """
+
+    def _lm(self):
+        return LanguageModel(model="ollama/mistral")
+
+    async def test_close_releases_the_sandbox_it_built(self):
+        agent = DeepAgent(language_model=self._lm(), name="own")
+        self.assertIn(agent.sandbox.identifier, Sandbox.live_sandboxes)
+        await agent.close()
+        self.assertTrue(agent.sandbox.killed)
+        self.assertNotIn(agent.sandbox.identifier, Sandbox.live_sandboxes)
+
+    async def test_close_leaves_a_sandbox_it_was_handed(self):
+        sandbox = MirageSandbox()
+        agent = DeepAgent(language_model=self._lm(), sandbox=sandbox, name="given")
+        await agent.close()
+        self.assertFalse(getattr(sandbox, "killed", False))
+        await sandbox.aclose()
+
+    @patch("litellm.acompletion")
+    async def test_a_subagents_fork_is_closed_when_it_finishes(self, mock_completion):
+        mock_completion.side_effect = lambda *a, **k: _lm_response(content="done")
+        agent = DeepAgent(language_model=self._lm(), max_subagent_depth=1, name="fk")
+        live = set(Sandbox.live_sandboxes)
+        await agent.spawn_subagents(["a", "b", "c"])
+        # No fork outlives its subagent; each branch is kept as a snapshot.
+        self.assertEqual(set(Sandbox.live_sandboxes) - live, set())
+        self.assertTrue(
+            all(
+                isinstance(b, ForkSnapshot)
+                for b in agent._call_state["subagents"].values()
+            )
+        )
+        await agent.close()

@@ -5,16 +5,19 @@
 import inspect
 
 from synalinks.src import ops
-from synalinks.src import tree
 from synalinks.src.api_export import synalinks_export
 from synalinks.src.backend.common import numpy as np
+from synalinks.src.metrics.metric import apply_masks
+from synalinks.src.metrics.metric import mask_data_models
 from synalinks.src.saving.synalinks_saveable import SynalinksSaveable
 from synalinks.src.utils.naming import auto_name
+from synalinks.src.utils.python_utils import accepts_argument
+from synalinks.src.utils.python_utils import docstring_summary
 
 
 @synalinks_export(["synalinks.Reward", "synalinks.rewards.Reward"])
 class Reward(SynalinksSaveable):
-    """Reward base class.
+    """Per-sample reward base; subclass it unless a score needs the whole batch.
 
     This is the class to subclass in order to create new custom rewards.
 
@@ -43,12 +46,15 @@ class Reward(SynalinksSaveable):
     To be implemented by subclasses:
 
     * `call()`: Contains the logic for eval calculation using `y_true`,
-        `y_pred`.
+        `y_pred`. A `call()` that also declares an `x` argument (or takes
+        `**kwargs`) receives the program's inputs, unmasked (see `mask`), or
+        `None` when they are not given.
     """
 
     def __init__(
         self,
         name=None,
+        description=None,
         reduction="mean",
         in_mask=None,
         out_mask=None,
@@ -56,34 +62,57 @@ class Reward(SynalinksSaveable):
         out_mask_pattern=None,
     ):
         self.name = name or auto_name(self.__class__.__name__)
+        self.description = docstring_summary(self) if description is None else description
         self.reduction = standardize_reduction(reduction)
         self.in_mask = in_mask
         self.out_mask = out_mask
         self.in_mask_pattern = in_mask_pattern
         self.out_mask_pattern = out_mask_pattern
 
-    async def __call__(self, y_true, y_pred):
+    async def __call__(self, y_true, y_pred, x=None):
         with ops.name_scope(self.name):
-            y_true, y_pred = apply_masks(
-                y_true,
-                y_pred,
-                in_mask=self.in_mask,
-                in_mask_pattern=self.in_mask_pattern,
-                out_mask=self.out_mask,
-                out_mask_pattern=self.out_mask_pattern,
-            )
-            rewards = await self.call(y_true, y_pred)
+            y_true, y_pred, x = self.mask(y_true, y_pred, x)
+            if accepts_argument(self.call, "x"):
+                rewards = await self.call(y_true, y_pred, x=x)
+            else:
+                rewards = await self.call(y_true, y_pred)
             return reduce_values(
                 rewards,
                 reduction=self.reduction,
             )
 
+    def mask(self, y_true, y_pred, x=None):
+        """Apply this reward's masks: to `y_true` and `y_pred` only.
+
+        The program's inputs `x` are converted but never masked, so a keep-list
+        of output fields cannot drop the question a reward needs.
+
+        Returns:
+            (tuple): The masked `y_true` and `y_pred`, and `x`.
+        """
+        y_true, y_pred = apply_masks(
+            y_true,
+            y_pred,
+            in_mask=self.in_mask,
+            in_mask_pattern=self.in_mask_pattern,
+            out_mask=self.out_mask,
+            out_mask_pattern=self.out_mask_pattern,
+        )
+        return y_true, y_pred, mask_data_models(x)
+
     async def call(self, y_true, y_pred):
         raise NotImplementedError
+
+    async def close(self):
+        """Release what this reward holds. Idempotent.
+
+        Nothing, for most rewards; its program, for a judge.
+        """
 
     def get_config(self):
         return {
             "name": self.name,
+            "description": self.description,
             "reduction": self.reduction,
             "in_mask": self.in_mask,
             "out_mask": self.out_mask,
@@ -94,9 +123,6 @@ class Reward(SynalinksSaveable):
     @classmethod
     def from_config(cls, config):
         return cls(**config)
-
-    def _obj_type(self):
-        return "Reward"
 
 
 def check_async_reward_fn(fn, cls_name):
@@ -123,57 +149,6 @@ def check_async_reward_fn(fn, cls_name):
         "synchronous. Reward functions are awaited, so declare it with "
         f"`async def {name}(y_true, y_pred)`."
     )
-
-
-def apply_masks(
-    y_true,
-    y_pred,
-    in_mask=None,
-    in_mask_pattern=None,
-    out_mask=None,
-    out_mask_pattern=None,
-):
-    """Convert ``y_true``/``y_pred`` to ``JsonDataModel`` and apply field masks.
-
-    Works on both a single sample (a leaf ``JsonDataModel``) and a list/tree
-    of samples; ``tree.map_structure`` handles either uniformly.
-    """
-    y_pred = tree.map_structure(lambda x: ops.convert_to_json_data_model(x), y_pred)
-    y_true = tree.map_structure(lambda x: ops.convert_to_json_data_model(x), y_true)
-
-    if (in_mask or in_mask_pattern) and y_pred:
-        y_pred = tree.map_structure(
-            lambda x: (
-                x.in_mask(mask=in_mask, pattern=in_mask_pattern) if x is not None else x
-            ),
-            y_pred,
-        )
-    if (in_mask or in_mask_pattern) and y_true:
-        y_true = tree.map_structure(
-            lambda x: (
-                x.in_mask(mask=in_mask, pattern=in_mask_pattern) if x is not None else x
-            ),
-            y_true,
-        )
-    if (out_mask or out_mask_pattern) and y_pred:
-        y_pred = tree.map_structure(
-            lambda x: (
-                x.out_mask(mask=out_mask, pattern=out_mask_pattern)
-                if x is not None
-                else x
-            ),
-            y_pred,
-        )
-    if (out_mask or out_mask_pattern) and y_true:
-        y_true = tree.map_structure(
-            lambda x: (
-                x.out_mask(mask=out_mask, pattern=out_mask_pattern)
-                if x is not None
-                else x
-            ),
-            y_true,
-        )
-    return y_true, y_pred
 
 
 def standardize_reduction(reduction):
@@ -220,7 +195,8 @@ def reduce_values(values, reduction="mean"):
     # to a scalar 0.0. This keeps downstream scalar consumers (trackers, tuner
     # objectives) from ever receiving an empty list (the ``"none"`` branch) or
     # hitting ``min``/``max``'s "zero-size array" error.
-    if hasattr(values, "__len__") and len(values) == 0:
+    # A function that returns None (no grade) scores 0.0, like the trainer does.
+    if values is None or (hasattr(values, "__len__") and len(values) == 0):
         return 0.0
     if reduction is None or reduction == "none":
         # Preserve the per-sample structure: scalars stay scalars, lists/

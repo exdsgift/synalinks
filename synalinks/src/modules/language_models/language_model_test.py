@@ -1,11 +1,15 @@
 # License Apache 2.0: (c) 2025-2026 Yoan Sallami (Synalinks Team)
 
 import base64
+import copy
+import json
 import os
+import threading
 import warnings
+from http.server import BaseHTTPRequestHandler
+from http.server import HTTPServer
 from unittest.mock import patch
 
-import httpx
 from litellm.types.utils import Choices
 from litellm.types.utils import CompletionTokensDetailsWrapper
 from litellm.types.utils import Message
@@ -23,9 +27,10 @@ from synalinks.src.backend import ChatRole
 from synalinks.src.backend import DataModel
 from synalinks.src.backend import Image
 from synalinks.src.backend.common.op_scope import _OP_SCOPE
+from synalinks.src.backend.pydantic.media import allow_media_root
 from synalinks.src.modules.core.tool import Tool
 from synalinks.src.modules.language_models import LanguageModel
-from synalinks.src.modules.language_models.language_model import _tool_to_wire
+from synalinks.src.modules.language_models.language_model import tool_to_wire
 
 _SAMPLE_IMAGE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)),
@@ -36,6 +41,7 @@ _SAMPLE_IMAGE = os.path.join(
     "guides",
     "traced_qa.png",
 )
+allow_media_root(os.path.dirname(_SAMPLE_IMAGE))
 
 
 class LanguageModelTest(testing.TestCase):
@@ -169,7 +175,10 @@ class LanguageModelTest(testing.TestCase):
         self.assertEqual(response_format["type"], "json_schema")
         self.assertTrue(response_format["json_schema"]["strict"])
         self.assertIn("answer", response_format["json_schema"]["schema"]["properties"])
-        self.assertEqual(kwargs["provider"], {"require_parameters": True})
+        self.assertEqual(
+            kwargs["provider"],
+            {"require_parameters": True, "ignore": ["coreweave", "nebius"]},
+        )
 
         # The caller's own routing preferences are kept.
         language_model = LanguageModel(
@@ -179,7 +188,42 @@ class LanguageModelTest(testing.TestCase):
         await language_model(messages, schema=Answer.get_schema())
         self.assertEqual(
             mock_completion.call_args.kwargs["provider"],
-            {"order": ["anthropic"], "require_parameters": True},
+            {
+                "order": ["anthropic"],
+                "require_parameters": True,
+                "ignore": ["coreweave", "nebius"],
+            },
+        )
+
+    @patch("litellm.acompletion")
+    async def test_openrouter_blacklist_adds_to_the_callers_and_spares_a_chosen_one(
+        self, mock_completion
+    ):
+        """The blacklist is added to the caller's own `ignore`, without
+        repeating a name; a provider the caller routes to on purpose (`order`,
+        `only`) is not ignored."""
+
+        class Answer(DataModel):
+            answer: str
+
+        mock_completion.return_value = {
+            "choices": [{"message": {"content": '{"answer": "B"}'}}]
+        }
+        messages = ChatMessages(
+            messages=[ChatMessage(role=ChatRole.USER, content="Pick a letter.")]
+        )
+        language_model = LanguageModel(
+            model="openrouter/moonshotai/kimi-k2.7-code",
+            provider={"ignore": ["Venice", "CoreWeave"], "only": ["Nebius"]},
+        )
+        await language_model(messages, schema=Answer.get_schema())
+        self.assertEqual(
+            mock_completion.call_args.kwargs["provider"],
+            {
+                "ignore": ["Venice", "CoreWeave"],
+                "only": ["Nebius"],
+                "require_parameters": True,
+            },
         )
 
     @patch("litellm.acompletion")
@@ -394,6 +438,77 @@ class LanguageModelTest(testing.TestCase):
             language_model.cumulated_streaming_ttft_s,
         )
 
+    @patch("tenacity.nap.sleep")
+    @patch("litellm.acompletion")
+    async def test_invalid_replies_count_tokens_not_calls(self, mock_completion, _):
+        """A reply that fails to parse is billed (its tokens count) but is not a
+        successful call: `calls` only counts valid replies, so `ErrorRate`
+        reflects logical calls."""
+        from synalinks.src.testing.test_utils import AnswerWithRationale
+
+        usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        invalid = {"choices": [{"message": {"content": "not json {"}}], "usage": usage}
+        answer = json.dumps({"rationale": "r", "answer": "a"})
+        valid = {"choices": [{"message": {"content": answer}}], "usage": usage}
+        messages = ChatMessages(messages=[ChatMessage(role=ChatRole.USER, content="?")])
+        schema = AnswerWithRationale.get_schema()
+
+        language_model = LanguageModel(model="ollama/mistral", retry=3)
+        mock_completion.side_effect = [invalid, valid]
+        self.assertIsNotNone(await language_model(messages, schema=schema))
+        self.assertEqual(language_model.cumulated_calls, 1)
+        self.assertEqual(language_model.cumulated_failed_calls, 0)
+        self.assertEqual(language_model.cumulated_tokens, 30)
+
+        language_model = LanguageModel(model="ollama/mistral", retry=3)
+        mock_completion.side_effect = None
+        mock_completion.return_value = invalid
+        self.assertIsNone(await language_model(messages, schema=schema))
+        self.assertEqual(language_model.cumulated_calls, 0)
+        self.assertEqual(language_model.cumulated_failed_calls, 1)
+        self.assertEqual(language_model.cumulated_tokens, 45)
+
+    @patch("litellm.acompletion")
+    async def test_streaming_records_the_call_usage_and_cost(self, mock_completion):
+        """A drained stream counts as a call, with the tokens of its final
+        usage-only chunk (empty `choices`) and the cost litellm reports."""
+        from synalinks.src.backend.common.op_scope import op_scope
+
+        class Stream:
+            def __init__(self, chunks):
+                self._chunks = iter(chunks)
+                self._hidden_params = {"response_cost": 0.01}
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                return next(self._chunks)
+
+        language_model = LanguageModel(model="ollama/deepseek-r1")
+        messages = ChatMessages(
+            messages=[ChatMessage(role=ChatRole.USER, content="Hello")]
+        )
+        usage = {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        mock_completion.return_value = Stream(
+            [
+                {"choices": [{"delta": {"content": "Hel"}}]},
+                {"choices": [{"delta": {"content": "lo"}}]},
+                {"choices": [], "usage": usage},
+            ]
+        )
+        with op_scope("inference"):
+            response = await language_model(messages, streaming=True)
+            message = await response.aconsume()
+        self.assertEqual(message.get("content"), "Hello")
+        self.assertEqual(
+            mock_completion.call_args.kwargs["stream_options"], {"include_usage": True}
+        )
+        for prefix in ("", "inference_"):
+            self.assertEqual(getattr(language_model, f"{prefix}cumulated_calls"), 1)
+            self.assertEqual(getattr(language_model, f"{prefix}cumulated_tokens"), 15)
+            self.assertEqual(getattr(language_model, f"{prefix}cumulated_cost"), 0.01)
+
     @patch("litellm.acompletion")
     async def test_streaming_abandoned_before_exhaustion_records_nothing(
         self, mock_completion
@@ -481,8 +596,8 @@ class LanguageModelTest(testing.TestCase):
     async def test_reasoning_effort_disable_sends_think_false_for_ollama(
         self, mock_completion
     ):
-        """`reasoning_effort="disable"` turns native thinking off on ollama
-        (which reasons by default) by sending `think=False`; `"none"` leaves the
+        """`reasoning_effort="none"` turns native thinking off on ollama
+        (which reasons by default) by sending `think=False`; `None` leaves the
         model at its default and sends nothing.
         """
         mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
@@ -491,15 +606,41 @@ class LanguageModelTest(testing.TestCase):
         )
 
         ollama_lm = LanguageModel(model="ollama_chat/qwen3:8b")
-        await ollama_lm(messages, reasoning_effort="disable")
+        await ollama_lm(messages, reasoning_effort="none")
         self.assertIs(mock_completion.call_args.kwargs.get("think"), False)
 
-        await ollama_lm(messages, reasoning_effort="none")
+        await ollama_lm(messages, reasoning_effort=None)
         self.assertNotIn("think", mock_completion.call_args.kwargs)
 
     @patch("litellm.acompletion")
-    async def test_reasoning_effort_disable_noop_for_non_ollama(self, mock_completion):
-        """Opt-in providers reason only when enabled, so "disable" sends no
+    async def test_reasoning_effort_none_values_differ(self, mock_completion):
+        mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        messages = ChatMessages(
+            messages=[ChatMessage(role=ChatRole.USER, content="Hello")]
+        )
+        lm = LanguageModel(
+            model="vllm/Qwen/Qwen3-8B", api_base="http://h/v1", supports_reasoning=True
+        )
+        await lm(messages, reasoning_effort=None)
+        self.assertNotIn("reasoning_effort", mock_completion.call_args.kwargs)
+        self.assertNotIn("extra_body", mock_completion.call_args.kwargs)
+
+        await lm(messages, reasoning_effort="none")
+        kwargs = mock_completion.call_args.kwargs
+        self.assertNotIn("reasoning_effort", kwargs)
+        self.assertIs(
+            kwargs["extra_body"]["chat_template_kwargs"]["enable_thinking"], False
+        )
+
+        # "disable" is the same as "none", without a warning.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", DeprecationWarning)
+            await lm(messages, reasoning_effort="disable")
+        self.assertEqual(mock_completion.call_args.kwargs, kwargs)
+
+    @patch("litellm.acompletion")
+    async def test_reasoning_effort_none_noop_for_non_ollama(self, mock_completion):
+        """Opt-in providers reason only when enabled, so "none" sends no
         `think` flag (it is ollama-specific and would be rejected elsewhere).
         """
         mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
@@ -508,8 +649,127 @@ class LanguageModelTest(testing.TestCase):
         )
 
         lm = LanguageModel(model="openai/gpt-4o-mini")
-        await lm(messages, reasoning_effort="disable")
+        await lm(messages, reasoning_effort="none")
         self.assertNotIn("think", mock_completion.call_args.kwargs)
+
+    @patch("litellm.acompletion")
+    async def test_level_litellm_would_drop_goes_to_the_provider(self, mock_completion):
+        # drop_params drops gpt-5's "xhigh" (not in litellm's table): sent anyway.
+        mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        messages = ChatMessages(
+            messages=[ChatMessage(role=ChatRole.USER, content="Hello")]
+        )
+        lm = LanguageModel(model="openai/gpt-5", supports_reasoning=True)
+        for level in ("minimal", "high", "max"):
+            await lm(messages, reasoning_effort=level)
+            self.assertEqual(mock_completion.call_args.kwargs["reasoning_effort"], level)
+        await lm(messages, reasoning_effort="xhigh")
+        kwargs = mock_completion.call_args.kwargs
+        self.assertNotIn("reasoning_effort", kwargs)
+        self.assertEqual(kwargs["extra_body"], {"reasoning_effort": "xhigh"})
+
+    @patch("litellm.acompletion")
+    async def test_level_litellm_refuses_goes_to_the_provider(self, mock_completion):
+        # litellm validates Gemini's levels and raises on "xhigh": it is sent anyway.
+        mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        messages = ChatMessages(
+            messages=[ChatMessage(role=ChatRole.USER, content="Hello")]
+        )
+        lm = LanguageModel(model="gemini/gemini-2.5-flash", supports_reasoning=True)
+        await lm(messages, reasoning_effort="xhigh")
+        kwargs = mock_completion.call_args.kwargs
+        self.assertNotIn("reasoning_effort", kwargs)
+        self.assertEqual(kwargs["extra_body"], {"reasoning_effort": "xhigh"})
+        await lm(messages, reasoning_effort="high")
+        self.assertEqual(mock_completion.call_args.kwargs["reasoning_effort"], "high")
+
+    @patch("litellm.acompletion")
+    async def test_reasoning_effort_disable_sends_each_providers_off_switch(
+        self, mock_completion
+    ):
+        """A model reasoning by default gets its provider's off switch, or its
+        lowest effort when it cannot stop reasoning; a non-reasoner, nothing.
+        """
+        mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        messages = ChatMessages(
+            messages=[ChatMessage(role=ChatRole.USER, content="Hello")]
+        )
+        expected = {
+            "anthropic/claude-sonnet-5": {"thinking": {"type": "disabled"}},
+            "anthropic/claude-opus-5-5": {"reasoning_effort": "low"},
+            "openai/gpt-6-sol": {"reasoning_effort": "none"},
+            "openai/gpt-5-mini": {"reasoning_effort": "minimal"},
+            "openai/gpt-6-astra": {"reasoning_effort": "low"},
+            "gemini/gemini-2.5-flash": {"reasoning_effort": "disable"},
+            "gemini/gemini-2.5-pro": {"reasoning_effort": "minimal"},
+            "deepseek/deepseek-flash": {"reasoning_effort": "none"},
+            "together_ai/zai-org/GLM-5.2": {"reasoning_effort": "none"},
+            "mistral/mistral-small-2603": {"reasoning_effort": "none"},
+            "xai/grok-4.7": {"reasoning_effort": "low"},
+            "anthropic/claude-sonnet-5-5": {"thinking": {"type": "between_tools"}},
+            "bedrock/us.anthropic.claude-sonnet-5": {"thinking": {"type": "disabled"}},
+            "bedrock/us.anthropic.claude-opus-5-5": {"reasoning_effort": "low"},
+            "bedrock/us.openai.gpt-6-sol": {"reasoning_effort": "none"},
+            "groq/qwen/qwen3.8-27b": {"reasoning_effort": "none"},
+            "groq/openai/gpt-oss-120b": {"reasoning_effort": "low"},
+            "mistral/mistral-large-4-0": {"reasoning_effort": "low"},
+            "cohere/command-a-reasoning-08-2025": {
+                "extra_body": {"thinking": {"type": "disabled"}}
+            },
+            "cohere/command-a-03-2025": {},
+            "openai/gpt-4o-mini": {},
+        }
+        for model, sent in expected.items():
+            with self.subTest(model=model):
+                # Every model expecting an off switch reasons natively.
+                lm = LanguageModel(model=model, supports_reasoning=bool(sent))
+                await lm(messages, reasoning_effort="none")
+                kwargs = mock_completion.call_args.kwargs
+                keys = ("thinking", "reasoning_effort", "extra_body")
+                got = {k: kwargs[k] for k in keys if k in kwargs}
+                self.assertEqual(got, sent)
+
+    @patch("litellm.acompletion")
+    async def test_native_reasoning_fills_thinking_before_the_answer(
+        self, mock_completion
+    ):
+        """With a reasoning effort, `thinking` is stripped from the schema sent
+        and filled from the response's `reasoning_content` after the call. It
+        comes back first, where the schema holds it, not appended after the
+        answer's fields, and replaces a `thinking` the model wrote anyway.
+        """
+
+        class Thought(DataModel):
+            thinking: str
+            answer: str
+
+        mock_completion.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "content": '{"answer": "Toulouse", "thinking": "placeholder"}',
+                        "reasoning_content": "Aerospace and robotics: Toulouse.",
+                    }
+                }
+            ]
+        }
+        messages = ChatMessages(
+            messages=[ChatMessage(role=ChatRole.USER, content="Which city?")]
+        )
+        lm = LanguageModel(model="openai/o3-mini")
+        with patch.object(LanguageModel, "supports_reasoning", return_value=True):
+            result = await lm(
+                messages, schema=Thought.get_schema(), reasoning_effort="low"
+            )
+
+        sent = mock_completion.call_args.kwargs["response_format"]["json_schema"]
+        self.assertNotIn("thinking", sent["schema"]["properties"])
+        self.assertEqual(
+            list(result.get_json()), ["thinking", "answer"], result.get_json()
+        )
+        self.assertEqual(
+            result.get_json()["thinking"], "Aerospace and robotics: Toulouse."
+        )
 
 
 class MultimodalWireTest(testing.TestCase):
@@ -1000,6 +1260,21 @@ class LMFileCacheTest(testing.TestCase):
         self.assertEqual(restored.cache_dir, cache_dir)
         self.assertIsNotNone(restored._file_cache)
 
+    def test_credentials_are_not_serialized(self):
+        lm = LanguageModel(
+            model="openai/gpt-4o",
+            api_key="sk-SECRET",
+            aws_session_token="tok",
+            extra_headers={"Authorization": "Bearer x"},
+            temperature=0.2,
+            max_tokens=16,
+        )
+        config = lm.get_config()
+        self.assertNotIn("sk-SECRET", str(config))
+        self.assertNotIn("aws_session_token", config)
+        self.assertNotIn("extra_headers", config)
+        self.assertEqual((config["temperature"], config["max_tokens"]), (0.2, 16))
+
 
 class SupportedProvidersTest(testing.TestCase):
     def test_lists_every_provider_prefix(self):
@@ -1017,6 +1292,7 @@ class SupportedProvidersTest(testing.TestCase):
             "huggingface",
             "mirai",
             "mistral",
+            "nebius",
             "ollama",
             "openai",
             "openrouter",
@@ -1041,6 +1317,33 @@ class SupportedProvidersTest(testing.TestCase):
         providers.append("nope")
         self.assertNotIn("nope", LanguageModel.supported_providers())
 
+    def test_nebius_is_a_provider_with_its_key_and_endpoint(self):
+        info = LanguageModel.provider_info("nebius")
+        self.assertEqual(
+            [(v["name"], v["required"], v["secret"]) for v in info["env"]],
+            [("NEBIUS_API_KEY", True, True), ("NEBIUS_API_BASE", False, False)],
+        )
+        self.assertEqual(info["lists_models_from"], "catalog")
+
+    @patch("litellm.acompletion")
+    async def test_nebius_structured_output_sends_a_strict_json_schema(
+        self, mock_completion
+    ):
+        class Answer(DataModel):
+            answer: str
+
+        lm = LanguageModel(model="nebius/meta-llama/Llama-3.3-70B-Instruct")
+        mock_completion.return_value = {
+            "choices": [{"message": {"content": '{"answer": "B"}'}}]
+        }
+        result = await lm(_chat_messages(), schema=Answer.get_schema())
+        self.assertEqual(result.get_json(), {"answer": "B"})
+        called = mock_completion.call_args.kwargs
+        self.assertEqual(called["response_format"]["type"], "json_schema")
+        self.assertTrue(called["response_format"]["json_schema"]["strict"])
+        # Not routed through OpenRouter: no provider preferences are added.
+        self.assertNotIn("provider", called)
+
     @patch("litellm.acompletion")
     async def test_mirai_routes_to_local_hosted_vllm(self, mock_completion):
         class Answer(DataModel):
@@ -1060,6 +1363,12 @@ class SupportedProvidersTest(testing.TestCase):
         self.assertEqual(
             called["response_format"]["json_schema"]["schema"], Answer.get_schema()
         )
+
+    @patch.dict(os.environ, {}, clear=False)
+    def test_vllm_defaults_to_the_v1_endpoint(self):
+        os.environ.pop("HOSTED_VLLM_API_BASE", None)
+        lm = LanguageModel(model="vllm/Qwen/Qwen3-8B")
+        self.assertEqual(lm.api_base, "http://localhost:8000/v1")
 
     def test_mirai_keeps_an_explicit_api_base(self):
         lm = LanguageModel(
@@ -1148,7 +1457,7 @@ class ToolWireFormatTest(testing.TestCase):
         return Tool(func=search)
 
     def test_wire_declaration_uses_builtin_containers(self):
-        wire = _tool_to_wire(self._tool())
+        wire = tool_to_wire(self._tool())
 
         def assert_plain(value, path):
             if isinstance(value, dict):
@@ -1164,7 +1473,7 @@ class ToolWireFormatTest(testing.TestCase):
 
     def test_wire_declaration_holds_no_tracker_reference(self):
         """No node on the wire may be a handle on the module graph."""
-        wire = _tool_to_wire(self._tool())
+        wire = tool_to_wire(self._tool())
         stack = [("tool", wire)]
         while stack:
             path, value = stack.pop()
@@ -1178,7 +1487,7 @@ class ToolWireFormatTest(testing.TestCase):
                 stack.extend((f"{path}[{i}]", v) for i, v in enumerate(value))
 
     def test_wire_declaration_preserves_the_schema(self):
-        wire = _tool_to_wire(self._tool())
+        wire = tool_to_wire(self._tool())
         parameters = wire["function"]["parameters"]
         self.assertEqual(wire["type"], "function")
         self.assertEqual(wire["function"]["name"], "search")
@@ -1186,9 +1495,46 @@ class ToolWireFormatTest(testing.TestCase):
         self.assertEqual(set(parameters["properties"]), {"query", "limit"})
         self.assertEqual(sorted(parameters["required"]), ["limit", "query"])
 
+    async def test_fallback_receives_the_tools(self):
+        calls = []
+
+        async def fake_acompletion(**kwargs):
+            calls.append(kwargs)
+            if kwargs["model"] == "openai/primary":
+                raise RuntimeError("primary down")
+            return {
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "hi"},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+
+        fallback = LanguageModel(model="openai/backup", retry=1)
+        lm = LanguageModel(model="openai/primary", retry=1, fallback=fallback)
+        messages = ChatMessages(messages=[ChatMessage(role="user", content="hi")])
+        extra = {"type": "function", "function": {"name": "raw", "parameters": {}}}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with patch("litellm.acompletion", side_effect=fake_acompletion):
+                await lm(messages, tools=[self._tool()], tool_schemas=[extra])
+        self.assertEqual(
+            [[t["function"]["name"] for t in c["tools"]] for c in calls],
+            [["search", "raw"], ["search", "raw"]],
+        )
+
 
 class _FinishReasonAnswer(DataModel):
     answer: str
+
+
+class _StatusError(Exception):
+    """A provider error as litellm raises it: with the HTTP `status_code`."""
+
+    def __init__(self, status_code):
+        super().__init__(f"provider said {status_code}")
+        self.status_code = status_code
 
 
 class FinishReasonTest(testing.TestCase):
@@ -1245,6 +1591,30 @@ class FinishReasonTest(testing.TestCase):
             await lm(_chat_messages())
         self.assertEqual(mock_completion.call_count, 1)
         self.assertEqual(lm.last_call_finish_reason, "content_filter")
+
+    @patch("litellm.acompletion")
+    async def test_refused_key_is_reported_once_not_retried(self, mock_completion):
+        # A key out of credits (402), rejected (401) or not allowed (403) is
+        # refused again on every retry: each one only adds backoff.
+        for status in (401, 402, 403):
+            mock_completion.reset_mock()
+            mock_completion.side_effect = _StatusError(status)
+            lm = LanguageModel(model="openrouter/mistralai/ministral-3b", retry=3)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                result = await lm(_chat_messages())
+            self.assertEqual(mock_completion.call_count, 1)
+            self.assertIsNone(result)
+            self.assertEqual(lm.cumulated_failed_calls, 1)
+
+    @patch("litellm.acompletion")
+    async def test_server_error_still_retries(self, mock_completion):
+        mock_completion.side_effect = _StatusError(500)
+        lm = LanguageModel(model="ollama/mistral", retry=2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            await lm(_chat_messages())
+        self.assertEqual(mock_completion.call_count, 2)
 
     @patch("litellm.acompletion")
     async def test_transient_empty_response_still_retries(self, mock_completion):
@@ -1314,46 +1684,37 @@ class CurrentCallUsageTest(testing.TestCase):
 
 
 class CapabilitiesTest(testing.TestCase):
-    def test_supports_vision_follows_litellm_model_table(self):
-        self.assertTrue(LanguageModel(model="openai/gpt-4o-mini").supports_vision())
-        self.assertFalse(LanguageModel(model="deepseek/deepseek-chat").supports_vision())
-
-    @patch("httpx.post")
-    def test_supports_vision_asks_ollama_for_its_capabilities(self, mock_post):
-        mock_post.return_value = httpx.Response(
-            200,
-            json={"capabilities": ["completion", "vision"]},
-            request=httpx.Request("POST", "http://localhost:11434/api/show"),
+    async def test_flags_decide_the_capabilities(self):
+        lm = LanguageModel(
+            model="deepseek/deepseek-chat",
+            supports_reasoning=True,
+            supports_vision=True,
+            supports_audio=True,
         )
-        self.assertTrue(LanguageModel(model="ollama/gemma3").supports_vision())
-        self.assertEqual(mock_post.call_args.kwargs["json"], {"model": "gemma3"})
-        mock_post.return_value = httpx.Response(
-            200,
-            json={"capabilities": ["completion", "tools"]},
-            request=httpx.Request("POST", "http://localhost:11434/api/show"),
-        )
-        self.assertFalse(LanguageModel(model="ollama/qwen3").supports_vision())
+        self.assertTrue(await lm.supports_reasoning())
+        self.assertTrue(await lm.supports_vision())
+        self.assertTrue(await lm.supports_audio())
 
-    @patch("httpx.post", side_effect=httpx.ConnectError("refused"))
-    def test_supports_vision_is_false_when_ollama_is_unreachable(self, mock_post):
-        self.assertFalse(LanguageModel(model="ollama/gemma3").supports_vision())
+        off = LanguageModel(model="gemini/gemini-2.5-flash", supports_audio=False)
+        self.assertFalse(await off.supports_audio())
 
-    def test_supports_audio_follows_litellm_model_table(self):
-        self.assertTrue(LanguageModel(model="gemini/gemini-2.5-flash").supports_audio())
-        self.assertFalse(
-            LanguageModel(model="anthropic/claude-sonnet-4-5").supports_audio()
+    async def test_flags_survive_serialization(self):
+        lm = LanguageModel(
+            model="vllm/Qwen/Qwen3-8B",
+            api_base="http://x/v1",
+            supports_reasoning=True,
+            supports_vision=False,
         )
+        restored = LanguageModel.from_config(lm.get_config())
+        self.assertTrue(await restored.supports_reasoning())
+        self.assertFalse(await restored.supports_vision())
+        self.assertFalse(await restored.supports_audio())
 
-    @patch("httpx.post")
-    def test_supports_audio_asks_ollama_for_its_capabilities(self, mock_post):
-        mock_post.return_value = httpx.Response(
-            200,
-            json={"capabilities": ["completion", "audio"]},
-            request=httpx.Request("POST", "http://localhost:11434/api/show"),
-        )
-        lm = LanguageModel(model="ollama/gemma3n")
-        self.assertTrue(lm.supports_audio())
-        self.assertFalse(lm.supports_vision())
+    async def test_capabilities_are_off_unless_flagged(self):
+        lm = LanguageModel(model="openai/gpt-4o")
+        self.assertFalse(await lm.supports_reasoning())
+        self.assertFalse(await lm.supports_vision())
+        self.assertFalse(await lm.supports_audio())
 
     def test_supports_softprompt_only_on_vllm(self):
         self.assertTrue(LanguageModel(model="vllm/qwen").supports_softprompt())
@@ -1392,7 +1753,9 @@ class ToolResultImagesTest(testing.TestCase):
     @patch("litellm.acompletion")
     async def test_anthropic_keeps_images_in_the_tool_result(self, mock_completion):
         mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
-        await LanguageModel(model="anthropic/claude-sonnet-4-5")(self._messages())
+        await LanguageModel(model="anthropic/claude-sonnet-4-5", supports_vision=True)(
+            self._messages()
+        )
         sent = mock_completion.call_args.kwargs["messages"]
         self.assertEqual(len(sent), 3)
         self.assertEqual(sent[2]["content"][1]["type"], "image_url")
@@ -1400,7 +1763,9 @@ class ToolResultImagesTest(testing.TestCase):
     @patch("litellm.acompletion")
     async def test_gemini_3_keeps_images_in_the_tool_result(self, mock_completion):
         mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
-        await LanguageModel(model="gemini/gemini-3-flash-preview")(self._messages())
+        await LanguageModel(model="gemini/gemini-3-flash-preview", supports_vision=True)(
+            self._messages()
+        )
         sent = mock_completion.call_args.kwargs["messages"]
         self.assertEqual(len(sent), 3)
         self.assertEqual(sent[2]["content"][1]["type"], "image_url")
@@ -1409,14 +1774,17 @@ class ToolResultImagesTest(testing.TestCase):
     async def test_gemini_2_moves_images_to_a_user_message(self, mock_completion):
         # Multimodal function responses are Gemini 3 only.
         mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
-        await LanguageModel(model="gemini/gemini-2.5-flash")(self._messages())
+        await LanguageModel(model="gemini/gemini-2.5-flash", supports_vision=True)(
+            self._messages()
+        )
         sent = mock_completion.call_args.kwargs["messages"]
         self.assertEqual(len(sent), 4)
         self.assertEqual(sent[3]["content"][1]["type"], "image_url")
 
+    @patch.object(LanguageModel, "supports_vision", return_value=True)
     @patch("litellm.acompletion")
     async def test_openrouter_claude_moves_images_to_a_user_message(
-        self, mock_completion
+        self, mock_completion, _
     ):
         # OpenRouter speaks the OpenAI format, whose tool messages are text
         # only, even when the model behind it is Claude.
@@ -1436,7 +1804,9 @@ class ToolResultImagesTest(testing.TestCase):
     @patch("litellm.acompletion")
     async def test_openai_moves_images_to_a_user_message(self, mock_completion):
         mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
-        await LanguageModel(model="openai/gpt-4o-mini")(self._messages())
+        await LanguageModel(model="openai/gpt-4o-mini", supports_vision=True)(
+            self._messages()
+        )
         sent = mock_completion.call_args.kwargs["messages"]
         self.assertEqual(len(sent), 4)
         self.assertIsInstance(sent[2]["content"], str)
@@ -1483,7 +1853,9 @@ class ToolResultAudioTest(testing.TestCase):
     @patch("litellm.acompletion")
     async def test_gemini_gets_the_audio_in_a_user_message(self, mock_completion):
         mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
-        await LanguageModel(model="gemini/gemini-2.5-flash")(self._messages())
+        await LanguageModel(model="gemini/gemini-2.5-flash", supports_audio=True)(
+            self._messages()
+        )
         sent = mock_completion.call_args.kwargs["messages"]
         self.assertEqual(len(sent), 4)
         self.assertIn("1 audio clip(s) attached", sent[2]["content"])
@@ -1499,7 +1871,9 @@ class ToolResultAudioTest(testing.TestCase):
         messages.messages[2].content.append(
             Image(data="QUJD", mime_type="image/png").to_content_part()
         )
-        await LanguageModel(model="anthropic/claude-sonnet-4-5")(messages)
+        await LanguageModel(model="anthropic/claude-sonnet-4-5", supports_vision=True)(
+            messages
+        )
         sent = mock_completion.call_args.kwargs["messages"]
         self.assertEqual(len(sent), 3)
         text, image = sent[2]["content"]
@@ -1524,8 +1898,9 @@ class ToolResultAudioTest(testing.TestCase):
             {"type": "input_audio", "input_audio": {"data": "QUJD", "format": "wav"}},
         )
 
+    @patch.object(LanguageModel, "supports_audio", return_value=False)
     @patch("litellm.acompletion")
-    async def test_openrouter_claude_gets_an_audio_note(self, mock_completion):
+    async def test_openrouter_claude_gets_an_audio_note(self, mock_completion, _):
         mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
         await LanguageModel(model="openrouter/anthropic/claude-sonnet-4.5")(
             self._messages()
@@ -1537,7 +1912,432 @@ class ToolResultAudioTest(testing.TestCase):
     @patch("litellm.acompletion")
     async def test_model_without_audio_gets_a_note(self, mock_completion):
         mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
-        await LanguageModel(model="anthropic/claude-sonnet-4-5")(self._messages())
+        await LanguageModel(model="anthropic/claude-sonnet-4-5", supports_vision=True)(
+            self._messages()
+        )
         sent = mock_completion.call_args.kwargs["messages"]
         self.assertEqual(len(sent), 3)
         self.assertIn("1 audio clip(s) omitted", sent[2]["content"])
+
+
+class _EngineStub(BaseHTTPRequestHandler):
+    """A self-hosted engine: metadata routes, streamed and plain chat replies."""
+
+    model_info = None
+    server_info = None
+    models = None
+    capabilities = None
+    reasoning = False
+
+    def _reply(self, status, payload=None, sse=None):
+        data = (
+            "".join(f"data: {json.dumps(c)}\n\n" for c in sse) + "data: [DONE]\n\n"
+            if sse is not None
+            else json.dumps(payload)
+        ).encode()
+        self.send_response(status)
+        self.send_header(
+            "Content-Type", "text/event-stream" if sse else "application/json"
+        )
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self.server.paths.append(self.path)
+        if self.path.startswith("/model_info") and self.model_info is not None:
+            return self._reply(200, self.model_info)
+        if self.path.startswith("/server_info") and self.server_info is not None:
+            return self._reply(200, self.server_info)
+        if self.path == "/api/v1/models" and self.models is not None:
+            return self._reply(200, {"data": self.models})
+        self._reply(404, {"detail": "Not Found"})
+
+    def do_POST(self):
+        self.server.paths.append(self.path)
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/api/show":
+            return self._reply(200, {"capabilities": self.capabilities or []})
+        if body.get("stream"):
+            self.server.probes.append(body)
+            key = "reasoning_content" if self.reasoning else "content"
+            delta = {"role": "assistant", key: "Okay"}
+            chunk = {
+                "id": "x",
+                "object": "chat.completion.chunk",
+                "created": 0,
+                "model": body["model"],
+                "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+            }
+            return self._reply(200, sse=[chunk])
+        self.server.requests.append(body)
+        schema = (body.get("response_format") or {}).get("json_schema") or {}
+        fields = (schema.get("schema") or {}).get("properties") or {}
+        answer = {"answer": "Paris"}
+        if "thinking" in fields:
+            answer = {"thinking": "written by the model", **answer}
+        message = {"role": "assistant", "content": json.dumps(answer)}
+        if self.reasoning:
+            message["reasoning_content"] = "native trace"
+        self._reply(
+            200,
+            {
+                "id": "x",
+                "object": "chat.completion",
+                "created": 0,
+                "model": body["model"],
+                "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    def log_message(self, *args):
+        pass
+
+
+class _Thought(DataModel):
+    thinking: str
+    answer: str
+
+
+class CapabilityFlagsTest(testing.TestCase):
+    """The constructor flags decide reasoning; the server is never asked."""
+
+    def _serve(self, **behavior):
+        handler = type("Handler", (_EngineStub,), behavior)
+        server = HTTPServer(("127.0.0.1", 0), handler)
+        server.paths, server.probes, server.requests = [], [], []
+        threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True
+        ).start()
+        self.addCleanup(server.shutdown)
+        return server, f"http://127.0.0.1:{server.server_port}"
+
+    async def _ask(self, lm, effort="low"):
+        messages = ChatMessages(messages=[ChatMessage(role=ChatRole.USER, content="?")])
+        result = await lm(messages, schema=_Thought.get_schema(), reasoning_effort=effort)
+        return result.get_json()
+
+    def _schema_fields(self, sent):
+        return sent["response_format"]["json_schema"]["schema"]["properties"]
+
+    async def test_vllm_flagged_as_reasoner_forwards_the_effort(self):
+        server, base = self._serve(reasoning=True)
+        lm = LanguageModel(
+            model="vllm/Qwen/Qwen3-8B", api_base=f"{base}/v1", supports_reasoning=True
+        )
+
+        result = await self._ask(lm)
+
+        self.assertEqual(server.probes, [])
+        self.assertEqual(server.paths, ["/v1/chat/completions"])
+        sent = server.requests[0]
+        self.assertEqual(sent["reasoning_effort"], "low")
+        self.assertEqual(sent["chat_template_kwargs"], {"enable_thinking": True})
+        self.assertNotIn("thinking", self._schema_fields(sent))
+        self.assertEqual(result, {"thinking": "native trace", "answer": "Paris"})
+
+    async def test_unflagged_self_hosted_model_keeps_thinking(self):
+        server, base = self._serve(reasoning=True)
+        for model in ("vllm/Qwen/Qwen3-8B", "sglang/Qwen/Qwen3-8B"):
+            await self._ask(LanguageModel(model=model, api_base=f"{base}/v1"))
+        await self._ask(
+            LanguageModel(
+                model="doubleword/Qwen/Qwen3-235B-A22B",
+                api_base=f"{base}/v1",
+                api_key="k",
+            )
+        )
+
+        self.assertEqual(server.probes, [])
+        self.assertEqual(set(server.paths), {"/v1/chat/completions"})
+        for sent in server.requests:
+            self.assertNotIn("reasoning_effort", sent)
+            self.assertNotIn("chat_template_kwargs", sent)
+            self.assertIn("thinking", self._schema_fields(sent))
+
+    async def test_disable_turns_the_chat_template_switch_off(self):
+        server, base = self._serve(reasoning=True)
+        lm = LanguageModel(model="vllm/Qwen/Qwen3-8B", api_base=f"{base}/v1")
+
+        await self._ask(lm, effort="none")
+
+        self.assertEqual(server.probes, [])
+        self.assertEqual(
+            server.requests[0]["chat_template_kwargs"], {"enable_thinking": False}
+        )
+
+    async def test_missing_trace_leaves_thinking_empty(self):
+        _, base = self._serve(reasoning=False)
+        lm = LanguageModel(
+            model="sglang/Qwen/Qwen3-8B", api_base=f"{base}/v1", supports_reasoning=True
+        )
+
+        result = await self._ask(lm)
+
+        self.assertEqual(result, {"thinking": "", "answer": "Paris"})
+
+    async def test_openrouter_flagged_reasoner_fills_thinking_from_the_trace(self):
+        server, base = self._serve(reasoning=True)
+        lm = LanguageModel(
+            model="openrouter/qwen/qwen3.8-27b",
+            api_base=f"{base}/api/v1",
+            supports_reasoning=True,
+        )
+
+        result = await self._ask(lm)
+
+        self.assertNotIn("/api/v1/models", server.paths)
+        sent = server.requests[0]
+        self.assertNotIn("thinking", self._schema_fields(sent))
+        self.assertNotIn("chat_template_kwargs", sent)
+        self.assertEqual(result, {"thinking": "native trace", "answer": "Paris"})
+
+    async def test_openrouter_disable_turns_reasoning_off_for_a_reasoner(self):
+        server, base = self._serve()
+        api_base = f"{base}/api/v1"
+        thinking = LanguageModel(
+            model="openrouter/qwen/qwen3.8-27b",
+            api_base=api_base,
+            supports_reasoning=True,
+        )
+        plain = LanguageModel(
+            model="openrouter/openai/gpt-4o-mini",
+            api_base=api_base,
+            supports_reasoning=False,
+        )
+
+        await self._ask(thinking, effort="none")
+        await self._ask(plain, effort="none")
+
+        self.assertEqual(server.requests[0]["reasoning"], {"enabled": False})
+        self.assertNotIn("reasoning_effort", server.requests[0])
+        self.assertNotIn("reasoning", server.requests[1])
+
+    async def test_ollama_is_never_asked_its_capabilities(self):
+        server, base = self._serve(capabilities=["completion", "thinking", "vision"])
+        lm = LanguageModel(model="ollama/qwen3:8b", api_base=base)
+
+        self.assertFalse(await lm.supports_reasoning())
+        self.assertFalse(await lm.supports_vision())
+        self.assertEqual(server.paths, [])
+
+
+class ProviderPrefixRewriteTest(testing.TestCase):
+    def test_only_the_provider_prefix_is_rewritten(self):
+        vllm = LanguageModel(model="vllm/RedHatAI/Qwen3-8B-vllm-FP8", api_base="http://x")
+        ollama = LanguageModel(model="ollama/me/ollama-tuned")
+
+        self.assertEqual(vllm.model, "hosted_vllm/RedHatAI/Qwen3-8B-vllm-FP8")
+        self.assertEqual(ollama.model, "ollama_chat/me/ollama-tuned")
+
+
+class _BuiltAnswer(DataModel):
+    answer: str
+
+
+_LOOKUP_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "lookup",
+        "description": "Look a word up.",
+        "parameters": {
+            "type": "object",
+            "properties": {"word": {"type": "string"}},
+            "required": ["word"],
+        },
+    },
+}
+
+
+def _question():
+    return ChatMessages(messages=[ChatMessage(role=ChatRole.USER, content="Pick one.")])
+
+
+def _sent(mock_completion):
+    """What `call()` handed to litellm, without the transport settings."""
+    kwargs = dict(mock_completion.call_args.kwargs)
+    kwargs.pop("timeout")
+    kwargs.pop("caching")
+    return kwargs
+
+
+class BuildRequestTest(testing.TestCase):
+    """`build_request` returns what a call would send, without sending it."""
+
+    @patch("litellm.acompletion")
+    async def test_build_request_is_what_call_sends_for_an_openrouter_structured_call(
+        self, mock_completion
+    ):
+        mock_completion.return_value = {
+            "choices": [{"message": {"content": '{"answer": "B"}'}}]
+        }
+        lm = LanguageModel(model="openrouter/acme/plain-1")
+        schema = _BuiltAnswer.get_schema()
+        built = await lm.build_request(_question(), schema=schema)
+        await lm(_question(), schema=schema)
+        self.assertEqual(built, _sent(mock_completion))
+        self.assertEqual(
+            built["provider"],
+            {"require_parameters": True, "ignore": ["coreweave", "nebius"]},
+        )
+        self.assertTrue(built["response_format"]["json_schema"]["strict"])
+
+    @patch("litellm.acompletion")
+    async def test_build_request_is_what_call_sends_for_an_openrouter_tool_call(
+        self, mock_completion
+    ):
+        mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        lm = LanguageModel(model="openrouter/acme/plain-1")
+        built = await lm.build_request(_question(), tool_schemas=[_LOOKUP_TOOL])
+        await lm(_question(), tool_schemas=[_LOOKUP_TOOL])
+        self.assertEqual(built, _sent(mock_completion))
+        self.assertIn("tools", built)
+        self.assertNotIn("response_format", built)
+        self.assertNotIn("ignore", built.get("provider") or {})
+
+    @patch("litellm.acompletion")
+    async def test_build_request_forwards_a_level_only_to_a_model_declared_as_reasoning(
+        self, mock_completion
+    ):
+        mock_completion.return_value = {
+            "choices": [{"message": {"content": '{"answer": "B"}'}}]
+        }
+        schema = _BuiltAnswer.get_schema()
+        thinker = LanguageModel(
+            model="openrouter/acme/thinker-1", supports_reasoning=True
+        )
+        built = await thinker.build_request(
+            _question(), schema=schema, reasoning_effort="high"
+        )
+        await thinker(_question(), schema=schema, reasoning_effort="high")
+        self.assertEqual(built, _sent(mock_completion))
+        self.assertEqual(built["reasoning_effort"], "high")
+        plain = LanguageModel(model="openrouter/acme/plain-1")
+        built = await plain.build_request(
+            _question(), schema=schema, reasoning_effort="high"
+        )
+        self.assertNotIn("reasoning_effort", built)
+
+    @patch("litellm.acompletion")
+    async def test_build_request_keeps_another_providers_own_shape(self, mock_completion):
+        mock_completion.return_value = {
+            "choices": [{"message": {"content": '{"answer": "B"}'}}]
+        }
+        lm = LanguageModel(model="openai/gpt-4o-mini")
+        schema = _BuiltAnswer.get_schema()
+        built = await lm.build_request(_question(), schema=schema)
+        await lm(_question(), schema=schema)
+        self.assertEqual(built, _sent(mock_completion))
+        self.assertNotIn("provider", built)
+
+    async def test_build_request_neither_fetches_media_nor_changes_its_inputs(self):
+        lm = LanguageModel(model="openrouter/acme/plain-1", provider={"order": ["acme"]})
+        defaults = copy.deepcopy(lm.default_kwargs)
+        per_call = {"temperature": 0.0}
+        sent_per_call = copy.deepcopy(per_call)
+        messages = ChatMessages.model_validate_json(
+            '{"messages":[{"role":"user","content":['
+            '{"type":"text","text":"caption"},'
+            '{"type":"image_url","image_url":{"url":"https://example.invalid/x.png"}}]}]}'
+        )
+        lm.last_call_finish_reason = "stop"
+        with patch(
+            "synalinks.src.modules.language_models.language_model.resolve_content_media",
+            side_effect=AssertionError("build_request fetched media"),
+        ):
+            built = await lm.build_request(
+                messages, schema=_BuiltAnswer.get_schema(), **per_call
+            )
+        part = built["messages"][0]["content"][1]
+        self.assertEqual(part["image_url"]["url"], "https://example.invalid/x.png")
+        self.assertEqual(lm.default_kwargs, defaults)
+        self.assertEqual(per_call, sent_per_call)
+        self.assertNotIn("stream", built)
+        self.assertEqual(lm.last_call_finish_reason, "stop")
+
+    async def test_build_request_refuses_a_schema_with_tools(self):
+        lm = LanguageModel(model="openrouter/acme/plain-1")
+        with self.assertRaises(ValueError):
+            await lm.build_request(
+                _question(),
+                schema=_BuiltAnswer.get_schema(),
+                tool_schemas=[_LOOKUP_TOOL],
+            )
+
+    async def test_build_request_works_on_an_oauth_language_model(self):
+        from synalinks.src.modules.language_models import OAuthLanguageModel
+
+        lm = OAuthLanguageModel(model="codex/gpt-6.1-sol")
+        built = await lm.build_request(_question())
+        self.assertEqual(built["model"], "codex/gpt-6.1-sol")
+        self.assertEqual(built["messages"][0]["content"], "Pick one.")
+
+    async def test_build_request_returns_a_request_of_its_own(self):
+        lm = LanguageModel(model="openrouter/acme/plain-1", provider={"order": ["acme"]})
+        tool = copy.deepcopy(_LOOKUP_TOOL)
+        built = await lm.build_request(_question(), tool_schemas=[tool])
+        built["provider"]["ignore"] = ["nebius"]
+        built["tools"][0]["function"]["name"] = "changed"
+        self.assertEqual(lm.default_kwargs["provider"], {"order": ["acme"]})
+        self.assertEqual(tool, _LOOKUP_TOOL)
+
+    async def test_build_request_keeps_a_setting_that_cannot_be_copied(self):
+        lock = threading.Lock()
+        lm = LanguageModel(model="openai/gpt-4o-mini", client=lock)
+        built = await lm.build_request(_question())
+        self.assertIs(built["client"], lock)
+
+    async def test_build_request_has_nothing_to_send_without_messages(self):
+        lm = LanguageModel(model="openrouter/acme/plain-1")
+        self.assertIsNone(await lm.build_request(None))
+
+    async def test_build_request_of_an_empty_conversation_sends_no_message(self):
+        lm = LanguageModel(model="anthropic/claude-x")
+        built = await lm.build_request(ChatMessages(messages=[]))
+        self.assertEqual(built["messages"], [])
+
+    @patch("litellm.acompletion")
+    async def test_build_request_streams_as_a_call_does(self, mock_completion):
+        mock_completion.return_value = {"choices": [{"message": {"content": "ok"}}]}
+        lm = LanguageModel(model="openai/gpt-4o-mini")
+        built = await lm.build_request(_question(), streaming=True)
+        await lm(_question(), streaming=True)
+        self.assertEqual(built, _sent(mock_completion))
+        self.assertTrue(built["stream"])
+        self.assertNotIn("streaming", built)
+        structured = await lm.build_request(
+            _question(), schema=_BuiltAnswer.get_schema(), streaming=True
+        )
+        self.assertNotIn("stream", structured)
+
+
+class _ThoughtAnswer(DataModel):
+    thinking: str
+    answer: str
+
+
+class FallbackSchemaTest(testing.TestCase):
+    @patch("litellm.acompletion")
+    async def test_fallback_receives_the_callers_schema(self, mock_completion):
+        mock_completion.side_effect = [
+            Exception("primary down"),
+            {"choices": [{"message": {"content": '{"thinking": "t", "answer": "B"}'}}]},
+        ]
+        lm = LanguageModel(
+            model="openrouter/acme/thinker-1",
+            supports_reasoning=True,
+            retry=1,
+            retry_max_wait=0,
+            fallback=LanguageModel(model="openai/gpt-4o-mini"),
+        )
+        schema = _ThoughtAnswer.get_schema()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            await lm(_question(), schema=schema, reasoning_effort="high")
+        primary, fallback = (c.kwargs for c in mock_completion.call_args_list)
+        primary_schema = primary["response_format"]["json_schema"]["schema"]
+        fallback_schema = fallback["response_format"]["json_schema"]["schema"]
+        self.assertNotIn("thinking", primary_schema["properties"])
+        self.assertIn("thinking", fallback_schema["properties"])
+        self.assertIn("thinking", fallback_schema["required"])

@@ -3,6 +3,7 @@
 import re
 
 import jinja2
+import jinja2.sandbox
 
 from synalinks.src import ops
 from synalinks.src.api_export import synalinks_export
@@ -15,12 +16,13 @@ from synalinks.src.backend import SymbolicDataModel
 from synalinks.src.backend import is_chat_messages
 from synalinks.src.backend import is_strictly_chat_message
 from synalinks.src.backend import is_strictly_chat_messages
+from synalinks.src.backend.common.op_scope import SAMPLE_INDEX
 from synalinks.src.backend.common.op_scope import current_op_scope
 from synalinks.src.modules.decision_models import resolve_decision_model
 from synalinks.src.modules.decision_models.decision_model import UnsupportedSchemaError
 from synalinks.src.modules.language_models import get as _get_lm
 from synalinks.src.modules.language_models.language_model import StreamingIterator
-from synalinks.src.modules.language_models.language_model import _tool_to_wire
+from synalinks.src.modules.language_models.language_model import tool_to_wire
 from synalinks.src.modules.module import Module
 from synalinks.src.saving import serialization_lib
 
@@ -46,7 +48,7 @@ def _as_tool_list(tools):
 
 def _tools_to_schemas(tools):
     """Convert live `Tool` objects to OpenAI wire-format declaration dicts."""
-    return [_tool_to_wire(tool) for tool in _as_tool_list(tools)]
+    return [tool_to_wire(tool) for tool in _as_tool_list(tools)]
 
 
 def _has_system_prompt(messages):
@@ -59,6 +61,13 @@ XML_TAGS_REGEX = re.compile(
 )
 
 
+# A prompt template can come from a saved program or a user's config, so it is
+# rendered in Jinja's sandbox: a plain environment lets a template reach Python
+# (`cycler.__init__.__globals__.os`) and run a command. The sandbox refuses
+# underscored attributes and unsafe callables.
+_PROMPT_JINJA = jinja2.sandbox.SandboxedEnvironment()
+
+
 @synalinks_export("synalinks.default_prompt_template")
 def default_prompt_template():
     """Returns the default prompt template.
@@ -68,9 +77,7 @@ def default_prompt_template():
     """
     return """
 {% if instructions %}
-<instructions>
 {{ instructions }}
-</instructions>
 {% endif %}{% if inputs_schema %}
 <input_schema>
 {{ inputs_schema }}
@@ -102,6 +109,10 @@ def default_decision_instructions(data_model_fields):
     return f"""
 Your task is to answer the following questions about the inputs: {data_model_fields}
 """.strip()
+
+
+def default_chat_instructions():
+    return "Your task is to answer the last user message."
 
 
 def format_chat_messages(inputs, system_message):
@@ -177,7 +188,7 @@ class Generator(Module):
 
     async def main():
 
-        class Query(DataModel):
+        class Query(synalinks.DataModel):
             query: str = synalinks.Field(
                 description="The user query",
             )
@@ -304,8 +315,9 @@ class Generator(Module):
         top_k (int): Optional. Top-k sampling. Default None (not sent → model
             default).
         reasoning_effort (string): Optional. The reasoning effort for the LM call
-            between ['minimal', 'low', 'medium', 'high', 'disable', 'none', None].
-            Default to None (no reasoning).
+            between [None, 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+            (see `LanguageModel`; 'disable' is the same as 'none').
+            Default to None (the provider default).
         streaming (str): Optional. If true stream the LM response, enabled only if
             `schema` is `None`. Honored in every phase (inference, reward,
             optimizer) and in training: in a batched loop (predict / evaluate /
@@ -393,13 +405,25 @@ class Generator(Module):
                 instructions = default_decision_instructions(data_model_keys)
             else:
                 instructions = default_instructions(data_model_keys)
+        elif not instructions:
+            instructions = default_chat_instructions()
         self.instructions = instructions
         self.return_inputs = return_inputs
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.top_p = top_p
         self.top_k = top_k
-        efforts = ["minimal", "low", "medium", "high", "xhigh", "disable", "none", None]
+        efforts = [
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "disable",
+            "none",
+            None,
+        ]
         if reasoning_effort not in efforts:
             raise ValueError(
                 f"The reasoning effort parameter should be one of: {efforts}"
@@ -489,9 +513,7 @@ class Generator(Module):
             tool_schemas=tool_schemas,
             streaming=streaming,
             reasoning_effort=self.reasoning_effort,
-            # Only when asked: e.g. `"none"` keeps the tools declared (so the
-            # provider still parses the model's tool syntax) while forbidding
-            # a call.
+            # Only when asked (e.g. the agent's `"required"`, with its output tool).
             **({"tool_choice": tool_choice} if tool_choice is not None else {}),
             **sampling,
         )
@@ -518,6 +540,7 @@ class Generator(Module):
                         "inputs": inputs.get_json(),
                         "outputs": result.get_json(),
                         "reward": None,
+                        "sample": SAMPLE_INDEX.get(),
                     }
                 )
             if self.return_inputs:
@@ -568,7 +591,7 @@ class Generator(Module):
         return format_chat_messages(inputs, self._render_system_message(inputs))
 
     def _render_system_message(self, inputs):
-        template = jinja2.Template(self.prompt_template)
+        template = _PROMPT_JINJA.from_string(self.prompt_template)
         rendered_prompt = template.render(
             **{
                 # Built-in variables win over a same-named prompt variable.

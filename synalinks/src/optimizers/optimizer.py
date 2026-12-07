@@ -2,9 +2,8 @@
 # Original authors: François Chollet et al. (Keras Team)
 # License Apache 2.0: (c) 2025-2026 Yoan Sallami (Synalinks Team)
 
+import copy
 import math
-import random
-import warnings
 
 import docstring_parser
 import numpy as np
@@ -14,6 +13,7 @@ from synalinks.src.backend import DataModel
 from synalinks.src.backend import Trainable
 from synalinks.src.backend.common import numpy as np_backend
 from synalinks.src.backend.common.json_utils import out_mask_json
+from synalinks.src.backend.config import python_rng
 from synalinks.src.initializers import Empty
 from synalinks.src.metrics import Metric
 from synalinks.src.modules import Module
@@ -240,28 +240,6 @@ class Optimizer(SynalinksSaveable):
             variables.extend(module.trainable_variables)
         return variables
 
-    def save_own_variables(self, store):
-        """Get the state of this optimizer object."""
-        for i, variable in enumerate(self.variables):
-            store[str(i)] = variable.numpy()
-
-    def load_own_variables(self, store):
-        """Set the state of this optimizer object."""
-        if len(store.keys()) != len(self.variables):
-            msg = (
-                f"Skipping variable loading for optimizer '{self.name}', "
-                f"because it has {len(self.variables)} variables whereas "
-                f"the saved optimizer has {len(store.keys())} variables. "
-            )
-            if len(self.variables) == 0:
-                msg += (
-                    "This is likely because the optimizer has not been called/built yet."
-                )
-            warnings.warn(msg, stacklevel=2)
-            return
-        for i, variable in enumerate(self.variables):
-            variable.assign(store[str(i)])
-
     def _check_super_called(self):
         if not hasattr(self, "_lock"):
             raise RuntimeError(
@@ -328,10 +306,14 @@ class Optimizer(SynalinksSaveable):
         """
         if not logs or logs.get("val_reward") is None:
             return
+        reward = logs["val_reward"]
+        compile_reward = getattr(self.program, "_compile_reward", None)
+        if getattr(compile_reward, "reduction", None) == "sum" and val_size:
+            reward /= val_size  # Candidates hold per-sample means.
         for trainable_variable in trainable_variables:
             candidate = self.find_candidate(trainable_variable)
             if candidate is not None:
-                self.fold_reward(candidate, logs["val_reward"], weight=val_size or 1)
+                self.fold_reward(candidate, reward, weight=val_size or 1)
 
     async def select_variable_name_to_update(self, trainable_variables):
         rewards = []
@@ -363,7 +345,7 @@ class Optimizer(SynalinksSaveable):
     ):
         best_candidates = trainable_variable.get("best_candidates")
         if len(best_candidates) > 0:
-            selected_candidate = random.choice(best_candidates)
+            selected_candidate = python_rng.choice(best_candidates)
             return selected_candidate
         return None
 
@@ -411,12 +393,10 @@ class Optimizer(SynalinksSaveable):
             candidates = variable.get("candidates")
             best_candidates = variable.get("best_candidates")
             all_candidates = candidates + best_candidates
-            sorted_candidates = sorted(
-                all_candidates,
-                key=lambda x: x.get("reward"),
-                reverse=True,
-            )
-            best_candidate = sorted_candidates[0]
+            if not all_candidates:
+                continue
+            # Ranked like every other selection: few-sample rewards discounted.
+            best_candidate = max(all_candidates, key=self.candidate_score)
             best_candidate = out_mask_json(
                 best_candidate,
                 mask=CANDIDATE_METADATA_KEYS,
@@ -516,7 +496,7 @@ class Optimizer(SynalinksSaveable):
             if epoch == 0:
                 seed_candidates = trainable_variable.get("seed_candidates")
                 if len(seed_candidates) > 0:
-                    seed_candidate = random.choice(seed_candidates)
+                    seed_candidate = python_rng.choice(seed_candidates)
                     trainable_variable.update(
                         {
                             **seed_candidate,
@@ -524,7 +504,7 @@ class Optimizer(SynalinksSaveable):
                     )
             else:
                 if len(best_candidates) > 0:
-                    best_candidate = random.choice(best_candidates)
+                    best_candidate = python_rng.choice(best_candidates)
                     best_candidate = out_mask_json(
                         best_candidate,
                         mask=CANDIDATE_METADATA_KEYS,
@@ -537,7 +517,7 @@ class Optimizer(SynalinksSaveable):
                 else:
                     seed_candidates = trainable_variable.get("seed_candidates")
                     if len(seed_candidates) > 0:
-                        seed_candidate = random.choice(seed_candidates)
+                        seed_candidate = python_rng.choice(seed_candidates)
                         trainable_variable.update(
                             {
                                 **seed_candidate,
@@ -608,6 +588,22 @@ class Optimizer(SynalinksSaveable):
         if not self.built:
             await self.build(trainable_variables)
 
+        # Per-output reward logs keep only the last validation pass, like `reward`.
+        compile_reward = getattr(self.program, "_compile_reward", None)
+        reward_metrics = compile_reward.metrics if compile_reward is not None else []
+        saved = {
+            id(m): [copy.deepcopy(v.get_json()) for v in m.variables]
+            for m in reward_metrics
+        }
+
+        def restore_reward_metrics():
+            for metric in compile_reward.metrics if compile_reward is not None else []:
+                if id(metric) not in saved:
+                    metric.reset_state()  # Built during this step.
+                    continue
+                for variable, state in zip(metric.variables, saved[id(metric)]):
+                    variable.assign(state)
+
         y_pred = await self.program.predict_on_batch(
             x=x,
             training=True,
@@ -625,8 +621,9 @@ class Optimizer(SynalinksSaveable):
         )
         train_rewards = rewards
         self.observe_training_batch(x=x, y=y, y_pred=y_pred, rewards=rewards)
-        compile_reward = getattr(self.program, "_compile_reward", None)
         reduction = compile_reward.reduction if compile_reward is not None else "mean"
+        # Folded as per-sample means: a sum over n samples is not comparable.
+        reduction = "mean" if reduction == "sum" else reduction
         val_weight = len(val_x) if val_x is not None else 1
         mask = list(Trainable.keys()) + CANDIDATE_METADATA_KEYS
 
@@ -650,6 +647,7 @@ class Optimizer(SynalinksSaveable):
                 x=val_x,
                 training=False,
             )
+            restore_reward_metrics()
             rewards = await self.program.compute_reward(
                 x=val_x,
                 y=val_y,
@@ -682,6 +680,7 @@ class Optimizer(SynalinksSaveable):
                 x=val_x,
                 training=False,
             )
+            restore_reward_metrics()
             rewards = await self.program.compute_reward(
                 x=val_x,
                 y=val_y,
@@ -702,7 +701,7 @@ class Optimizer(SynalinksSaveable):
                 rewards=rewards,
             )
 
-        await self.reward_tracker.update_state(scalar_reward)
+        await self.reward_tracker.update_state(rewards)
         metrics = await self.program.compute_metrics(val_x, val_y, val_y_pred)
         return metrics
 
@@ -740,8 +739,9 @@ class Optimizer(SynalinksSaveable):
 
         Args:
             trainable_variables (list): Variables containing predictions.
-            rewards (list[float]): Per-sample reward values to assign.
-                Each reward corresponds to a prediction in order.
+            rewards (list[float]): Per-sample reward values to assign. A
+                prediction gets the reward of the sample it was made for (its
+                `sample` index), or the reward at its position when untagged.
         """
         if not rewards:
             rewards = [0.0]
@@ -749,8 +749,12 @@ class Optimizer(SynalinksSaveable):
             current_predictions = trainable_variable.get("current_predictions")
             predictions = trainable_variable.get("predictions")
             unassigned = [p for p in current_predictions if p["reward"] is None]
-            for p, r in zip(unassigned, rewards):
-                p["reward"] = r
+            for i, p in enumerate(unassigned):
+                # By sample: predictions come in completion order, some missing.
+                index = p.pop("sample", None)
+                index = i if index is None else index
+                if index < len(rewards):
+                    p["reward"] = rewards[index]
             # `nb_visit` / `cumulative_reward` are the per-batch struggle signal
             # read by `select_variable_name_to_update`: they reflect ONLY this
             # batch's predictions for this variable (reset, not accumulated), so
@@ -873,6 +877,7 @@ class Optimizer(SynalinksSaveable):
     def get_config(self):
         return {
             "population_size": self.population_size,
+            "sampling_temperature": self.sampling_temperature,
             "reward_uncertainty": self.reward_uncertainty,
             "name": self.name,
             "description": self.description,

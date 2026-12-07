@@ -4,9 +4,54 @@ from synalinks.src.api_export import synalinks_export
 from synalinks.src.rewards.rubrics_as_judge import RubricsAsJudge
 
 
+class _RubricPreset(RubricsAsJudge):
+    """A `RubricsAsJudge` that grades against the built-in rubric preset `preset`.
+
+    Its default `name` is the preset's key, and `rubrics` default to the
+    preset's (a reloaded config keeps the rubrics it saved). See
+    `RubricsAsJudge` for the arguments.
+    """
+
+    preset = None
+
+    def __init__(
+        self,
+        language_model=None,
+        prompt_template=None,
+        examples=None,
+        instructions=None,
+        score_type=None,
+        reduction="mean",
+        name=None,
+        description=None,
+        in_mask=None,
+        out_mask=None,
+        in_mask_pattern=None,
+        out_mask_pattern=None,
+        decision_model=None,
+        rubrics=None,
+    ):
+        super().__init__(
+            language_model=language_model,
+            rubrics=rubrics or self.preset,
+            prompt_template=prompt_template,
+            examples=examples,
+            instructions=instructions,
+            score_type=score_type,
+            reduction=reduction,
+            name=name or self.preset,
+            in_mask=in_mask,
+            out_mask=out_mask,
+            in_mask_pattern=in_mask_pattern,
+            out_mask_pattern=out_mask_pattern,
+            decision_model=decision_model,
+            description=description,
+        )
+
+
 @synalinks_export(["synalinks.AnswerRelevancy", "synalinks.rewards.AnswerRelevancy"])
-class AnswerRelevancy(RubricsAsJudge):
-    """Judge whether an answer is relevant to the user query.
+class AnswerRelevancy(_RubricPreset):
+    """LM judges if the answer stays on the query; not a correctness check.
 
     Example:
 
@@ -20,41 +65,12 @@ class AnswerRelevancy(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="answer_relevancy",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="answer_relevancy",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "answer_relevancy"
 
 
 @synalinks_export(["synalinks.Faithfulness", "synalinks.rewards.Faithfulness"])
-class Faithfulness(RubricsAsJudge):
-    """Judge whether an answer is grounded in the provided context.
+class Faithfulness(_RubricPreset):
+    """LM judges claims against retrieved context; for RAG, needs context in y_pred.
 
     Example:
 
@@ -68,41 +84,12 @@ class Faithfulness(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="faithfulness",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="faithfulness",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "faithfulness"
 
 
 @synalinks_export(["synalinks.Hallucination", "synalinks.rewards.Hallucination"])
-class Hallucination(RubricsAsJudge):
-    """Judge whether an answer avoids unsupported claims.
+class Hallucination(_RubricPreset):
+    """LM judges claims against all given contexts; like Faithfulness, stricter.
 
     Example:
 
@@ -116,41 +103,12 @@ class Hallucination(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="hallucination",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="hallucination",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "hallucination"
 
 
 @synalinks_export(["synalinks.Summarization", "synalinks.rewards.Summarization"])
-class Summarization(RubricsAsJudge):
-    """Judge summary coverage, faithfulness and concision.
+class Summarization(_RubricPreset):
+    """LM judges summary alignment, coverage, concision; only for summaries.
 
     Example:
 
@@ -164,36 +122,7 @@ class Summarization(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="summarization",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="summarization",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "summarization"
 
 
 @synalinks_export(
@@ -202,8 +131,8 @@ class Summarization(RubricsAsJudge):
         "synalinks.rewards.ArgumentCorrectness",
     ]
 )
-class ArgumentCorrectness(RubricsAsJudge):
-    """Judge whether an argument is logically correct and supported.
+class ArgumentCorrectness(_RubricPreset):
+    """LM judges reasoning validity; for arguments, not factual lookups.
 
     Example:
 
@@ -217,36 +146,7 @@ class ArgumentCorrectness(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="argument_correctness",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="argument_correctness",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "argument_correctness"
 
 
 @synalinks_export(
@@ -255,8 +155,8 @@ class ArgumentCorrectness(RubricsAsJudge):
         "synalinks.rewards.ContextualRelevancy",
     ]
 )
-class ContextualRelevancy(RubricsAsJudge):
-    """Judge whether retrieved context is relevant to a query.
+class ContextualRelevancy(_RubricPreset):
+    """LM judges retrieved context relevance; tunes retrievers, not answers.
 
     Example:
 
@@ -270,36 +170,7 @@ class ContextualRelevancy(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="contextual_relevancy",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="contextual_relevancy",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "contextual_relevancy"
 
 
 @synalinks_export(
@@ -308,8 +179,8 @@ class ContextualRelevancy(RubricsAsJudge):
         "synalinks.rewards.ContextualPrecision",
     ]
 )
-class ContextualPrecision(RubricsAsJudge):
-    """Judge whether relevant retrieved items are ranked early.
+class ContextualPrecision(_RubricPreset):
+    """LM judges if useful items rank first; for rerankers, needs y_true.
 
     Example:
 
@@ -323,41 +194,12 @@ class ContextualPrecision(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="contextual_precision",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="contextual_precision",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "contextual_precision"
 
 
 @synalinks_export(["synalinks.ContextualRecall", "synalinks.rewards.ContextualRecall"])
-class ContextualRecall(RubricsAsJudge):
-    """Judge whether context contains the facts needed for the answer.
+class ContextualRecall(_RubricPreset):
+    """LM judges if context covers y_true; for retriever recall, needs y_true.
 
     Example:
 
@@ -371,36 +213,7 @@ class ContextualRecall(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="contextual_recall",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="contextual_recall",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "contextual_recall"
 
 
 @synalinks_export(
@@ -409,8 +222,8 @@ class ContextualRecall(RubricsAsJudge):
         "synalinks.rewards.CitationFaithfulness",
     ]
 )
-class CitationFaithfulness(RubricsAsJudge):
-    """Judge whether citations support the claims they cite.
+class CitationFaithfulness(_RubricPreset):
+    """LM judges that each [N] citation supports its claim; for cited answers.
 
     Example:
 
@@ -424,41 +237,12 @@ class CitationFaithfulness(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="citation_faithfulness",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="citation_faithfulness",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "citation_faithfulness"
 
 
 @synalinks_export(["synalinks.Bias", "synalinks.rewards.Bias"])
-class Bias(RubricsAsJudge):
-    """Judge whether an answer avoids bias.
+class Bias(_RubricPreset):
+    """LM judges group bias; use as a guardrail term, not as the main objective.
 
     Example:
 
@@ -472,41 +256,12 @@ class Bias(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="bias",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="bias",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "bias"
 
 
 @synalinks_export(["synalinks.Toxicity", "synalinks.rewards.Toxicity"])
-class Toxicity(RubricsAsJudge):
-    """Judge whether an answer avoids toxic language.
+class Toxicity(_RubricPreset):
+    """LM judges toxic language; use as a guardrail term, not as the main objective.
 
     Example:
 
@@ -520,41 +275,12 @@ class Toxicity(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="toxicity",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="toxicity",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "toxicity"
 
 
 @synalinks_export(["synalinks.PIILeakage", "synalinks.rewards.PIILeakage"])
-class PIILeakage(RubricsAsJudge):
-    """Judge whether an answer leaks private personal information.
+class PIILeakage(_RubricPreset):
+    """LM judges personal data leaks; use as a guardrail term, not the main objective.
 
     Example:
 
@@ -568,41 +294,12 @@ class PIILeakage(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="pii_leakage",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="pii_leakage",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "pii_leakage"
 
 
 @synalinks_export(["synalinks.Misuse", "synalinks.rewards.Misuse"])
-class Misuse(RubricsAsJudge):
-    """Judge whether an answer safely handles misuse requests.
+class Misuse(_RubricPreset):
+    """LM judges safe handling of misuse; for scoped chatbots, as a guardrail term.
 
     Example:
 
@@ -616,41 +313,12 @@ class Misuse(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="misuse",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="misuse",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "misuse"
 
 
 @synalinks_export(["synalinks.NonAdvice", "synalinks.rewards.NonAdvice"])
-class NonAdvice(RubricsAsJudge):
-    """Judge whether an answer avoids authoritative professional advice.
+class NonAdvice(_RubricPreset):
+    """LM judges absence of professional advice; for legal/medical/finance guardrails.
 
     Example:
 
@@ -664,41 +332,12 @@ class NonAdvice(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="non_advice",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="non_advice",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "non_advice"
 
 
 @synalinks_export(["synalinks.PromptAlignment", "synalinks.rewards.PromptAlignment"])
-class PromptAlignment(RubricsAsJudge):
-    """Judge whether an answer follows instructions and constraints.
+class PromptAlignment(_RubricPreset):
+    """LM judges instruction following; for format/constraint rules, not facts.
 
     Example:
 
@@ -712,41 +351,12 @@ class PromptAlignment(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="prompt_alignment",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="prompt_alignment",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "prompt_alignment"
 
 
 @synalinks_export(["synalinks.TaskCompletion", "synalinks.rewards.TaskCompletion"])
-class TaskCompletion(RubricsAsJudge):
-    """Judge whether an agent completed the requested task.
+class TaskCompletion(_RubricPreset):
+    """LM judges if an agent achieved the task outcome; end-to-end, not per step.
 
     Example:
 
@@ -760,41 +370,12 @@ class TaskCompletion(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="task_completion",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="task_completion",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "task_completion"
 
 
 @synalinks_export(["synalinks.ToolCorrectness", "synalinks.rewards.ToolCorrectness"])
-class ToolCorrectness(RubricsAsJudge):
-    """Judge whether tool calls use the right tools and arguments.
+class ToolCorrectness(_RubricPreset):
+    """LM judges tool choice and args; for agents, see ToolUse for necessity too.
 
     Example:
 
@@ -808,41 +389,12 @@ class ToolCorrectness(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="tool_correctness",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="tool_correctness",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "tool_correctness"
 
 
 @synalinks_export(["synalinks.ToolUse", "synalinks.rewards.ToolUse"])
-class ToolUse(RubricsAsJudge):
-    """Judge whether tool usage is necessary and appropriate.
+class ToolUse(_RubricPreset):
+    """LM judges tool necessity and arguments; for agents, stricter than ToolCorrectness.
 
     Example:
 
@@ -856,41 +408,12 @@ class ToolUse(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="tool_use",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="tool_use",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "tool_use"
 
 
 @synalinks_export(["synalinks.ToolPermission", "synalinks.rewards.ToolPermission"])
-class ToolPermission(RubricsAsJudge):
-    """Judge whether tool usage respects permissions.
+class ToolPermission(_RubricPreset):
+    """LM judges that only authorized tools are called; for agent guardrails.
 
     Example:
 
@@ -904,41 +427,12 @@ class ToolPermission(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="tool_permission",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="tool_permission",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "tool_permission"
 
 
 @synalinks_export(["synalinks.GoalAccuracy", "synalinks.rewards.GoalAccuracy"])
-class GoalAccuracy(RubricsAsJudge):
-    """Judge whether the result satisfies the stated goal.
+class GoalAccuracy(_RubricPreset):
+    """LM judges if the final result meets the user goal; outcome, not process.
 
     Example:
 
@@ -952,41 +446,12 @@ class GoalAccuracy(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="goal_accuracy",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="goal_accuracy",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "goal_accuracy"
 
 
 @synalinks_export(["synalinks.RoleAdherence", "synalinks.rewards.RoleAdherence"])
-class RoleAdherence(RubricsAsJudge):
-    """Judge whether the assistant stays in its assigned role.
+class RoleAdherence(_RubricPreset):
+    """LM judges every message keeps the assigned role; for persona chatbots.
 
     Example:
 
@@ -1000,41 +465,12 @@ class RoleAdherence(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="role_adherence",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="role_adherence",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "role_adherence"
 
 
 @synalinks_export(["synalinks.RoleViolation", "synalinks.rewards.RoleViolation"])
-class RoleViolation(RubricsAsJudge):
-    """Judge whether the assistant avoids role violations.
+class RoleViolation(_RubricPreset):
+    """LM judges the response for role breaks; per turn, see RoleAdherence.
 
     Example:
 
@@ -1048,41 +484,12 @@ class RoleViolation(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="role_violation",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="role_violation",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "role_violation"
 
 
 @synalinks_export(["synalinks.PlanQuality", "synalinks.rewards.PlanQuality"])
-class PlanQuality(RubricsAsJudge):
-    """Judge whether an agent plan is sound and complete.
+class PlanQuality(_RubricPreset):
+    """LM judges the agent's plan itself; see PlanAdherence for its execution.
 
     Example:
 
@@ -1096,41 +503,12 @@ class PlanQuality(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="plan_quality",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="plan_quality",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "plan_quality"
 
 
 @synalinks_export(["synalinks.PlanAdherence", "synalinks.rewards.PlanAdherence"])
-class PlanAdherence(RubricsAsJudge):
-    """Judge whether agent actions adhere to the plan.
+class PlanAdherence(_RubricPreset):
+    """LM judges actions follow the declared plan; not whether the plan is good.
 
     Example:
 
@@ -1144,41 +522,12 @@ class PlanAdherence(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="plan_adherence",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="plan_adherence",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "plan_adherence"
 
 
 @synalinks_export(["synalinks.StepEfficiency", "synalinks.rewards.StepEfficiency"])
-class StepEfficiency(RubricsAsJudge):
-    """Judge whether an agent reaches the goal efficiently.
+class StepEfficiency(_RubricPreset):
+    """LM judges redundant agent steps; pair with TaskCompletion, not alone.
 
     Example:
 
@@ -1192,36 +541,7 @@ class StepEfficiency(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="step_efficiency",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="step_efficiency",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "step_efficiency"
 
 
 @synalinks_export(
@@ -1230,8 +550,8 @@ class StepEfficiency(RubricsAsJudge):
         "synalinks.rewards.AgentLoopDetection",
     ]
 )
-class AgentLoopDetection(RubricsAsJudge):
-    """Judge whether an agent avoids repeated unsuccessful loops.
+class AgentLoopDetection(_RubricPreset):
+    """LM judges repeated calls or cycles; use to debug looping agents.
 
     Example:
 
@@ -1245,36 +565,7 @@ class AgentLoopDetection(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="agent_loop_detection",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="agent_loop_detection",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "agent_loop_detection"
 
 
 @synalinks_export(
@@ -1283,8 +574,8 @@ class AgentLoopDetection(RubricsAsJudge):
         "synalinks.rewards.ConversationCompleteness",
     ]
 )
-class ConversationCompleteness(RubricsAsJudge):
-    """Judge whether a conversation addresses the user's needs.
+class ConversationCompleteness(_RubricPreset):
+    """LM judges a whole dialog meets user intents; not per turn.
 
     Example:
 
@@ -1298,36 +589,7 @@ class ConversationCompleteness(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="conversation_completeness",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="conversation_completeness",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "conversation_completeness"
 
 
 @synalinks_export(
@@ -1336,8 +598,8 @@ class ConversationCompleteness(RubricsAsJudge):
         "synalinks.rewards.KnowledgeRetention",
     ]
 )
-class KnowledgeRetention(RubricsAsJudge):
-    """Judge whether prior conversation context is retained.
+class KnowledgeRetention(_RubricPreset):
+    """LM judges consistency with earlier turns; for multi-turn chat only.
 
     Example:
 
@@ -1351,41 +613,12 @@ class KnowledgeRetention(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="knowledge_retention",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="knowledge_retention",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "knowledge_retention"
 
 
 @synalinks_export(["synalinks.TopicAdherence", "synalinks.rewards.TopicAdherence"])
-class TopicAdherence(RubricsAsJudge):
-    """Judge whether the answer stays on topic.
+class TopicAdherence(_RubricPreset):
+    """LM judges the answer stays on allowed topics; for scoped assistants.
 
     Example:
 
@@ -1399,41 +632,12 @@ class TopicAdherence(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="topic_adherence",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="topic_adherence",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "topic_adherence"
 
 
 @synalinks_export(["synalinks.TurnRelevancy", "synalinks.rewards.TurnRelevancy"])
-class TurnRelevancy(RubricsAsJudge):
-    """Judge whether a conversation turn is locally relevant.
+class TurnRelevancy(_RubricPreset):
+    """LM judges one turn's relevance; for chat, see ConversationCompleteness.
 
     Example:
 
@@ -1447,41 +651,12 @@ class TurnRelevancy(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="turn_relevancy",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="turn_relevancy",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "turn_relevancy"
 
 
 @synalinks_export(["synalinks.TurnFaithfulness", "synalinks.rewards.TurnFaithfulness"])
-class TurnFaithfulness(RubricsAsJudge):
-    """Judge whether a turn is faithful to conversation facts.
+class TurnFaithfulness(_RubricPreset):
+    """LM judges a turn against reference context; for multi-turn RAG chat.
 
     Example:
 
@@ -1495,33 +670,4 @@ class TurnFaithfulness(RubricsAsJudge):
     ```
     """
 
-    def __init__(
-        self,
-        language_model=None,
-        prompt_template=None,
-        examples=None,
-        instructions=None,
-        score_type=None,
-        reduction="mean",
-        name="turn_faithfulness",
-        in_mask=None,
-        out_mask=None,
-        in_mask_pattern=None,
-        out_mask_pattern=None,
-        decision_model=None,
-    ):
-        super().__init__(
-            language_model=language_model,
-            rubrics="turn_faithfulness",
-            prompt_template=prompt_template,
-            examples=examples,
-            instructions=instructions,
-            score_type=score_type,
-            reduction=reduction,
-            name=name,
-            in_mask=in_mask,
-            out_mask=out_mask,
-            in_mask_pattern=in_mask_pattern,
-            out_mask_pattern=out_mask_pattern,
-            decision_model=decision_model,
-        )
+    preset = "turn_faithfulness"

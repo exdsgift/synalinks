@@ -1,6 +1,5 @@
 # License Apache 2.0: (c) 2025-2026 Yoan Sallami (Synalinks Team)
 
-from synalinks.src import ops
 from synalinks.src.api_export import synalinks_export
 from synalinks.src.backend import JsonDataModel
 from synalinks.src.backend import SymbolicDataModel
@@ -16,6 +15,7 @@ from synalinks.src.modules.ttc.self_critique import _normalized_reward_schema
 from synalinks.src.modules.ttc.self_critique import critique_with_reward_schema
 from synalinks.src.programs import Program
 from synalinks.src.rewards.reward_wrappers import ProgramAsJudge
+from synalinks.src.rewards.reward_wrappers import judge_inputs
 from synalinks.src.saving import serialization_lib
 
 
@@ -36,23 +36,27 @@ def default_agent_judge_instructions(score_type=Rating20):
     """
     return (
         "You are an impartial judge. Your task is to carefully examine the "
-        "provided inputs and evaluate the prediction. Use the available tools to "
+        "provided inputs and evaluate the prediction: the program's output (the "
+        "keys prefixed with `output_`) given its input (the keys prefixed with "
+        "`input_`). Use the available tools to "
         "verify the prediction against reality (run code, inspect files, look "
         "things up) instead of trusting your first impression; when a gold "
-        "reference is provided, compare the prediction against it. Once you have "
+        "reference is provided (the keys prefixed with `gold_`), compare the "
+        "prediction against it. Once you have "
         "enough evidence, stop calling tools, write an elaborated critique of the "
         "prediction, then grade it with a reward. The reward is "
         f"{score_type_description(score_type)}."
     )
 
 
-async def judge_with_agent(agent, score_type, inputs):
+async def judge_with_agent(agent, score_type, inputs, x=None):
     """Run an agent judge on a `[y_true, y_pred]` pair and normalize its reward.
 
     Shared by the agent-based judge programs (`AgentAsJudgeProgram`,
-    `RLMAsJudgeProgram`): the gold reference, when given, is prefixed with
-    `gold` and concatenated with the prediction, the agent grades the result
-    on the `score_type` scale, and the reward is rewritten to a 0.0..1.0 float.
+    `RLMAsJudgeProgram`): the program's input, its prediction and the gold
+    reference are combined by `judge_inputs` (`input_`, `output_` then `gold_`
+    fields), the agent grades the result on the `score_type` scale, and the
+    reward is rewritten to a 0.0..1.0 float.
     An empty prediction, or an agent that produces nothing, scores 0.0 without
     raising so training keeps going.
 
@@ -61,6 +65,7 @@ async def judge_with_agent(agent, score_type, inputs):
             `critique` and a `reward` on the `score_type` scale.
         score_type (type): The score scale the agent grades on.
         inputs (list): The `[y_true, y_pred]` pair to grade.
+        x (JsonDataModel | list): Optional. The inputs of the program judged.
 
     Returns:
         (JsonDataModel | SymbolicDataModel): The critique with a normalized reward.
@@ -68,19 +73,14 @@ async def judge_with_agent(agent, score_type, inputs):
     if not isinstance(inputs, (list, tuple)):
         raise ValueError("The inputs should be a list or tuple.")
     if len(inputs) != 2:
-        raise ValueError("The inputs of the program should have a length of 2.")
+        raise ValueError("The inputs of the program should be `[y_true, y_pred]`.")
     y_true, y_pred = inputs
     if not y_pred:
         return CritiqueWithReward(
             critique="Empty prediction: nothing to evaluate.",
             reward=0.0,
         ).to_json_data_model()
-    if y_true:
-        y_true = await ops.prefix(y_true, prefix="gold", name="gold_y_true")
-        inputs = await ops.concat(y_true, y_pred, name="y_true_with_y_pred")
-    else:
-        inputs = y_pred
-    outputs = await agent(inputs)
+    outputs = await agent(await judge_inputs(y_true, y_pred, x))
     if outputs is None:
         return CritiqueWithReward(
             critique="The judge produced no verdict.",
@@ -151,6 +151,7 @@ class AgentAsJudgeProgram(Program):
             trainable=trainable,
         )
         self.score_type = get_score_type(score_type or Rating20)
+        self.instructions = instructions
         if instructions is None:
             instructions = default_agent_judge_instructions(self.score_type)
         self.agent = FunctionCallingAgent(
@@ -173,15 +174,14 @@ class AgentAsJudgeProgram(Program):
         self.tools = tools
         self.prompt_template = prompt_template
         self.examples = examples
-        self.instructions = instructions
         self.final_instructions = final_instructions
         self.max_iterations = max_iterations
         self.use_chain_of_thought = use_chain_of_thought
         self.workdir = workdir
         self.skills = skills
 
-    async def call(self, inputs):
-        return await judge_with_agent(self.agent, self.score_type, inputs)
+    async def call(self, inputs, x=None):
+        return await judge_with_agent(self.agent, self.score_type, inputs, x=x)
 
     def get_config(self):
         config = {
@@ -213,15 +213,21 @@ class AgentAsJudgeProgram(Program):
 
     @classmethod
     def from_config(cls, config):
+        return cls(**cls.resolve_config(config))
+
+    @staticmethod
+    def resolve_config(config):
+        """The constructor's arguments from a config, deserialized; nothing built."""
         config = dict(config)
-        language_model = serialization_lib.deserialize_synalinks_object(
+        config["language_model"] = serialization_lib.deserialize_synalinks_object(
             config.pop("language_model")
         )
         tools = [
             serialization_lib.deserialize_synalinks_object(tool)
             for tool in config.pop("tools", [])
         ]
-        return cls(language_model=language_model, tools=tools or None, **config)
+        config["tools"] = tools or None
+        return config
 
 
 @synalinks_export(
@@ -231,7 +237,7 @@ class AgentAsJudgeProgram(Program):
     ]
 )
 class AgentAsJudge(ProgramAsJudge):
-    """Evaluate the output of a program using a tool-calling agent.
+    """Tool-calling judge; use when checking needs tools, else LMAsJudge is cheaper.
 
     Unlike `LMAsJudge`, which grades from a single read of the inputs, this
     judge is a `FunctionCallingAgent`: it can call the given tools (run the
@@ -369,6 +375,8 @@ class AgentAsJudge(ProgramAsJudge):
             are dropped (combined with ``out_mask`` via OR).
     """
 
+    program_class = AgentAsJudgeProgram
+
     def __init__(
         self,
         language_model=None,
@@ -384,6 +392,7 @@ class AgentAsJudge(ProgramAsJudge):
         skills=None,
         reduction="mean",
         name="agent_as_judge",
+        description=None,
         in_mask=None,
         out_mask=None,
         in_mask_pattern=None,
@@ -410,23 +419,5 @@ class AgentAsJudge(ProgramAsJudge):
             out_mask=out_mask,
             in_mask_pattern=in_mask_pattern,
             out_mask_pattern=out_mask_pattern,
-        )
-
-    @classmethod
-    def from_config(cls, config):
-        config = dict(config)
-        program = serialization_lib.deserialize_synalinks_object(config.pop("program"))
-        return cls(
-            language_model=program.language_model,
-            tools=program.tools,
-            prompt_template=program.prompt_template,
-            examples=program.examples,
-            instructions=program.instructions,
-            final_instructions=program.final_instructions,
-            score_type=program.score_type,
-            max_iterations=program.max_iterations,
-            use_chain_of_thought=program.use_chain_of_thought,
-            workdir=program.workdir,
-            skills=program.skills,
-            **config,
+            description=description,
         )

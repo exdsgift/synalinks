@@ -4,6 +4,7 @@ import json
 
 from synalinks.src import backend
 from synalinks.src import testing
+from synalinks.src import tree
 from synalinks.src.backend import DataModel
 from synalinks.src.metrics.f_score_metrics import BinaryF1Score
 from synalinks.src.metrics.f_score_metrics import BinaryFBetaScore
@@ -520,3 +521,94 @@ class RaggedStructureFScoreTest(testing.TestCase):
             Extraction(relations=["alpha beta"]),
         )
         self.assertAlmostEqual(metric.result(), 2.0 / 3.0, delta=3 * backend.epsilon())
+
+
+class FailedPredictionFScoreTest(testing.TestCase):
+    async def test_none_prediction_counts_as_false_negatives(self):
+        class Answer(DataModel):
+            answer: str
+
+        class Flag(DataModel):
+            flag: bool
+
+        class Labels(DataModel):
+            labels: list[str]
+
+        cases = [
+            (FBetaScore(average="micro"), Answer(answer="Paris")),
+            (BinaryFBetaScore(average="micro"), Flag(flag=True)),
+            (CategoricalFBetaScore(average="micro"), Labels(labels=["a"])),
+        ]
+        for metric, gold in cases:
+            await metric.update_state(gold, gold)
+            await metric.update_state(gold, None)
+            # precision 1.0, recall 0.5
+            self.assertAlmostEqual(metric.result(), 2 / 3, delta=1e-3)
+
+
+class ShortAnswerFScoreTest(testing.TestCase):
+    async def test_answers_that_normalize_to_no_tokens(self):
+        class Answer(DataModel):
+            answer: str
+
+        class Pair(DataModel):
+            answer: str
+            note: str
+
+        for average in (None, "micro", "macro", "weighted"):
+            metric = F1Score(average=average)
+            self.assertAlmostEqual(
+                await metric(Answer(answer="A"), Answer(answer="A")), 1.0, delta=1e-3
+            )
+            metric = F1Score(average=average)
+            self.assertAlmostEqual(
+                await metric(Answer(answer="A"), Answer(answer="B")), 0.0, delta=1e-3
+            )
+            metric = F1Score(average=average)
+            gold = Pair(answer="yes", note="")
+            # `average=None` gives one score per field.
+            for score in tree.flatten(await metric(gold, gold)):
+                self.assertAlmostEqual(score, 1.0, delta=1e-3)
+
+
+class FieldAlignmentFScoreTest(testing.TestCase):
+    async def test_fields_after_a_shorter_list_stay_aligned(self):
+        class Cited(DataModel):
+            answer: str
+            sources: list[str]
+            title: str
+
+        class Flags(DataModel):
+            flags: list[bool]
+            done: bool
+
+        gold = Cited(answer="paris", sources=["doc1", "doc2"], title="capital")
+        pred = Cited(answer="paris", sources=["doc1"], title="capital")
+        self.assertAlmostEqual(
+            await F1Score(average="macro")(gold, pred), 0.75, delta=1e-3
+        )
+
+        metric = BinaryF1Score()
+        await metric.update_state(
+            Flags(flags=[True, True], done=True), Flags(flags=[True], done=True)
+        )
+        # flags/0, flags/1 (missing: a false negative), done.
+        self.assertEqual([round(s, 3) for s in metric.result()], [1.0, 0.0, 1.0])
+
+
+class PerfectScoreTest(testing.TestCase):
+    async def test_perfect_predictions_score_exactly_one(self):
+        from synalinks.src.metrics.accuracy_metrics import Accuracy
+        from synalinks.src.metrics.precision_recall_metrics import Precision
+        from synalinks.src.metrics.precision_recall_metrics import Recall
+
+        class Answer(DataModel):
+            answer: str
+            rationale: str
+
+        sample = Answer(answer="Paris", rationale="It is the capital of France.")
+        for metric_class in (Accuracy, F1Score, Precision, Recall):
+            for average in ("micro", "macro", "weighted"):
+                metric = metric_class(average=average)
+                await metric.update_state(sample, sample)
+                self.assertEqual(metric.result(), 1.0, (metric_class, average))

@@ -41,6 +41,7 @@ from synalinks.src.backend.config import (
 )
 from synalinks.src.backend.config import default_knowledge_base as default_knowledge_base
 from synalinks.src.backend.config import default_language_model as default_language_model
+from synalinks.src.backend.config import disable_observability as disable_observability
 from synalinks.src.backend.config import enable_logging as enable_logging
 from synalinks.src.backend.config import enable_observability as enable_observability
 from synalinks.src.backend.config import get_seed as get_seed
@@ -174,6 +175,7 @@ from synalinks.src.backend.pydantic.knowledge import is_relation as is_relation
 from synalinks.src.backend.pydantic.knowledge import is_relations as is_relations
 from synalinks.src.backend.pydantic.media import Audio as Audio
 from synalinks.src.backend.pydantic.media import Image as Image
+from synalinks.src.backend.pydantic.media import allow_media_root as allow_media_root
 from synalinks.src.backend.pydantic.metrics import FineScore as FineScore
 from synalinks.src.backend.pydantic.metrics import Rating as Rating
 from synalinks.src.backend.pydantic.metrics import Rating10 as Rating10
@@ -199,6 +201,7 @@ from synalinks.src.datasets.mlflow_dataset import MLflowDataset as MLflowDataset
 from synalinks.src.datasets.parquet_dataset import ParquetDataset as ParquetDataset
 from synalinks.src.datasets.text_dataset import TextDataset as TextDataset
 from synalinks.src.datasets.text_dataset import TextDocument as TextDocument
+from synalinks.src.datasets.trace_dataset import TraceDataset as TraceDataset
 from synalinks.src.hooks.monitor import trace_context as trace_context
 from synalinks.src.initializers.initializer import Initializer as Initializer
 from synalinks.src.knowledge_bases.knowledge_base import KnowledgeBase as KnowledgeBase
@@ -289,6 +292,7 @@ from synalinks.src.modules.merging.logical_and import And as And
 from synalinks.src.modules.merging.logical_or import Or as Or
 from synalinks.src.modules.merging.logical_xor import Xor as Xor
 from synalinks.src.modules.module import Module as Module
+from synalinks.src.modules.module import current_call_id as current_call_id
 from synalinks.src.modules.neural_networks.neural_network import (
     NeuralNetwork as NeuralNetwork,
 )
@@ -362,6 +366,9 @@ from synalinks.src.modules.retrievers.similarity_search import (
 )
 from synalinks.src.modules.synthesis.python_synthesis import (
     PythonSynthesis as PythonSynthesis,
+)
+from synalinks.src.modules.synthesis.sequential_plan_synthesis import (
+    SequentialPlanSynthesis as SequentialPlanSynthesis,
 )
 from synalinks.src.modules.ttc.chain_of_thought import ChainOfThought as ChainOfThought
 from synalinks.src.modules.ttc.self_critique import SelfCritique as SelfCritique

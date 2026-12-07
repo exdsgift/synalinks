@@ -1,17 +1,17 @@
 # License Apache 2.0: (c) 2025-2026 Yoan Sallami (Synalinks Team)
 
-from itertools import zip_longest
 from typing import List
 from typing import Optional
 
-from synalinks.src import backend
-from synalinks.src import ops
 from synalinks.src import tree
 from synalinks.src.api_export import synalinks_export
 from synalinks.src.backend import DataModel
 from synalinks.src.backend.common import numpy as np
 from synalinks.src.metrics.metric import Metric
-from synalinks.src.metrics.metric import ragged_add
+from synalinks.src.metrics.metric import accumulate
+from synalinks.src.metrics.metric import align_leaves
+from synalinks.src.metrics.metric import apply_masks
+from synalinks.src.metrics.metrics_utils import aggregate_scores
 from synalinks.src.utils import nlp_utils
 
 
@@ -19,11 +19,12 @@ class AccuracyState(DataModel):
     correct: Optional[List[float]] = None
     total: Optional[List[float]] = None
     intermediate_weights: Optional[List[float]] = None
+    fields: Optional[List[str]] = None
 
 
 @synalinks_export("synalinks.metrics.Accuracy")
 class Accuracy(Metric):
-    """Computes per-field token accuracy.
+    """Token Jaccard per field; use for short free-text QA, not labels or booleans.
 
     Formula (per field, Jaccard index over normalized tokens):
 
@@ -36,7 +37,8 @@ class Accuracy(Metric):
 
     If `y_true` and `y_pred` contain multiple fields the JSON object's
     fields are flattened and the score computed for each one
-    independently before being averaged.
+    independently, then reduced
+    according to `average` (a list of per-field scores by default).
 
 
     Example:
@@ -44,7 +46,7 @@ class Accuracy(Metric):
     ```python
     program.compile(
         metrics=[
-            synalinks.metrics.Accuracy(),
+            synalinks.metrics.Accuracy(average="macro"),
         ],
     )
     ```
@@ -78,6 +80,7 @@ class Accuracy(Metric):
         self,
         average=None,
         name="accuracy",
+        description=None,
         in_mask=None,
         out_mask=None,
         in_mask_pattern=None,
@@ -89,6 +92,7 @@ class Accuracy(Metric):
             out_mask=out_mask,
             in_mask_pattern=in_mask_pattern,
             out_mask_pattern=out_mask_pattern,
+            description=description,
         )
         if average not in (None, "micro", "macro", "weighted"):
             raise ValueError(
@@ -106,91 +110,41 @@ class Accuracy(Metric):
             self.axis = 0
 
     async def update_state(self, y_true, y_pred):
-        y_pred = tree.map_structure(lambda x: ops.convert_to_json_data_model(x), y_pred)
-        y_true = tree.map_structure(lambda x: ops.convert_to_json_data_model(x), y_true)
+        y_true, y_pred = apply_masks(
+            y_true,
+            y_pred,
+            in_mask=self.in_mask,
+            in_mask_pattern=self.in_mask_pattern,
+            out_mask=self.out_mask,
+            out_mask_pattern=self.out_mask_pattern,
+        )
 
-        if self.in_mask or self.in_mask_pattern:
-            y_pred = tree.map_structure(
-                lambda x: (
-                    x.in_mask(mask=self.in_mask, pattern=self.in_mask_pattern)
-                    if x is not None
-                    else x
-                ),
-                y_pred,
-            )
-            y_true = tree.map_structure(
-                lambda x: (
-                    x.in_mask(mask=self.in_mask, pattern=self.in_mask_pattern)
-                    if x is not None
-                    else x
-                ),
-                y_true,
-            )
-        if self.out_mask or self.out_mask_pattern:
-            y_pred = tree.map_structure(
-                lambda x: (
-                    x.out_mask(mask=self.out_mask, pattern=self.out_mask_pattern)
-                    if x is not None
-                    else x
-                ),
-                y_pred,
-            )
-            y_true = tree.map_structure(
-                lambda x: (
-                    x.out_mask(mask=self.out_mask, pattern=self.out_mask_pattern)
-                    if x is not None
-                    else x
-                ),
-                y_true,
-            )
-
-        if y_true is None or y_pred is None:
-            # A failed prediction yields `y_pred is None`; there is nothing to
-            # compare, so skip the sample instead of calling `.get_json()` on None.
+        if y_true is None:
             return
-        y_true = tree.flatten(tree.map_structure(lambda x: str(x), y_true.get_json()))
-        y_pred = tree.flatten(tree.map_structure(lambda x: str(x), y_pred.get_json()))
+        # A leaf missing on one side (or a failed prediction) scores as "".
+        fields, y_true, y_pred = align_leaves(y_true, y_pred, fill="")
 
         correct = []
         total = []
         intermediate_weights = []
-        # zip_longest, not zip: a prediction with fewer/more leaves than the
-        # gold must be scored against every leaf; plain zip would silently
-        # drop the unmatched ones and inflate the score. The "" fill has no
-        # tokens, so an unmatched leaf scores 0 over the other side's tokens.
-        for yt, yp in zip_longest(y_true, y_pred, fillvalue=""):
+        for yt, yp in zip(y_true, y_pred):
             y_true_tokens = nlp_utils.normalize_and_tokenize(str(yt))
             y_pred_tokens = nlp_utils.normalize_and_tokenize(str(yp))
+            if not y_true_tokens and not y_pred_tokens:
+                # Both blank: a correct (empty) answer, not a 0/0.
+                y_true_tokens = y_pred_tokens = [""]
             common_tokens = set(y_true_tokens) & set(y_pred_tokens)
             union_tokens = set(y_true_tokens) | set(y_pred_tokens)
             correct.append(len(common_tokens))
             total.append(len(union_tokens))
             intermediate_weights.append(len(y_true_tokens))
 
-        correct = np.convert_to_numpy(correct)
-        total = np.convert_to_numpy(total)
-        intermediate_weights = np.convert_to_numpy(intermediate_weights)
-
-        current_correct = self.state.get("correct")
-        if current_correct:
-            correct = ragged_add(current_correct, correct)
-
-        current_total = self.state.get("total")
-        if current_total:
-            total = ragged_add(current_total, total)
-
-        current_intermediate_weights = self.state.get("intermediate_weights")
-        if current_intermediate_weights:
-            intermediate_weights = ragged_add(
-                current_intermediate_weights, intermediate_weights
-            )
-
-        self.state.update(
-            {
-                "correct": correct.tolist(),
-                "total": total.tolist(),
-                "intermediate_weights": intermediate_weights.tolist(),
-            }
+        accumulate(
+            self.state,
+            fields,
+            correct=correct,
+            total=total,
+            intermediate_weights=intermediate_weights,
         )
 
     def result(self):
@@ -206,27 +160,10 @@ class Accuracy(Metric):
             correct = np.sum(correct)
             total = np.sum(total)
 
-        score = np.divide(correct, np.add(total, backend.epsilon()))
-        return self._aggregate(score)
-
-    def _aggregate(self, score):
-        """Apply `average` reduction over per-field scores."""
-        score = np.convert_to_tensor(score)
-        if self.average == "weighted":
-            intermediate_weights = self.state.get("intermediate_weights")
-            weights = np.divide(
-                intermediate_weights,
-                np.sum(intermediate_weights) + backend.epsilon(),
-            )
-            score = np.sum(score * weights)
-        elif self.average is not None:  # [micro, macro]
-            score = np.mean(score, self.axis)
-        # numpy 1.25+ deprecates float() on a >0-D array even when size == 1,
-        # so go through .item() / .tolist() to always hand back Python scalars.
-        score_arr = np.convert_to_numpy(score)
-        if score_arr.size == 1:
-            return float(score_arr.item())
-        return [float(v) for v in score_arr.tolist()]
+        score = np.divide_no_nan(correct, total)
+        return aggregate_scores(
+            score, self.average, self.axis, self.state.get("intermediate_weights")
+        )
 
     def get_config(self):
         """Return the serializable config of the metric.
@@ -244,7 +181,7 @@ class Accuracy(Metric):
 
 @synalinks_export("synalinks.metrics.BinaryAccuracy")
 class BinaryAccuracy(Accuracy):
-    """Computes accuracy on binary structures.
+    """Accuracy on boolean fields; use for yes/no labels, not lists or text.
 
     Its output range is `[0, 1]`. It operates at a field level
     and can be used for **multi-class and multi-label classification**.
@@ -329,6 +266,7 @@ class BinaryAccuracy(Accuracy):
         average=None,
         threshold=0.5,
         name="binary_accuracy",
+        description=None,
         in_mask=None,
         out_mask=None,
         in_mask_pattern=None,
@@ -341,6 +279,7 @@ class BinaryAccuracy(Accuracy):
             out_mask=out_mask,
             in_mask_pattern=in_mask_pattern,
             out_mask_pattern=out_mask_pattern,
+            description=description,
         )
         if not isinstance(threshold, float):
             raise ValueError(
@@ -358,48 +297,19 @@ class BinaryAccuracy(Accuracy):
         self.threshold = threshold
 
     async def update_state(self, y_true, y_pred):
-        y_pred = tree.map_structure(lambda x: ops.convert_to_json_data_model(x), y_pred)
-        y_true = tree.map_structure(lambda x: ops.convert_to_json_data_model(x), y_true)
-
-        if self.in_mask or self.in_mask_pattern:
-            y_pred = tree.map_structure(
-                lambda x: (
-                    x.in_mask(mask=self.in_mask, pattern=self.in_mask_pattern)
-                    if x is not None
-                    else x
-                ),
-                y_pred,
-            )
-            y_true = tree.map_structure(
-                lambda x: (
-                    x.in_mask(mask=self.in_mask, pattern=self.in_mask_pattern)
-                    if x is not None
-                    else x
-                ),
-                y_true,
-            )
-        if self.out_mask or self.out_mask_pattern:
-            y_pred = tree.map_structure(
-                lambda x: (
-                    x.out_mask(mask=self.out_mask, pattern=self.out_mask_pattern)
-                    if x is not None
-                    else x
-                ),
-                y_pred,
-            )
-            y_true = tree.map_structure(
-                lambda x: (
-                    x.out_mask(mask=self.out_mask, pattern=self.out_mask_pattern)
-                    if x is not None
-                    else x
-                ),
-                y_true,
-            )
+        y_true, y_pred = apply_masks(
+            y_true,
+            y_pred,
+            in_mask=self.in_mask,
+            in_mask_pattern=self.in_mask_pattern,
+            out_mask=self.out_mask,
+            out_mask_pattern=self.out_mask_pattern,
+        )
 
         def convert_to_binary(x):
             if isinstance(x, bool):
                 return 1.0 if x is True else 0.0
-            elif isinstance(x, float):
+            elif isinstance(x, (int, float)):
                 return 1.0 if x > self.threshold else 0.0
             else:
                 raise ValueError(
@@ -407,56 +317,22 @@ class BinaryAccuracy(Accuracy):
                     "Use `in_mask` or `out_mask` to remove the other fields."
                 )
 
-        if y_true is None or y_pred is None:
-            # A failed prediction yields `y_pred is None`; there is nothing to
-            # compare, so skip the sample instead of calling `.get_json()` on None.
+        if y_true is None:
             return
-        y_true = tree.flatten(
-            tree.map_structure(lambda x: convert_to_binary(x), y_true.get_json())
-        )
-        y_pred = tree.flatten(
-            tree.map_structure(lambda x: convert_to_binary(x), y_pred.get_json())
-        )
-        y_true = np.convert_to_tensor(y_true)
-        y_pred = np.convert_to_tensor(y_pred)
+        # A missing leaf is None, which never equals a 0.0/1.0 leaf.
+        fields, y_true, y_pred = align_leaves(y_true, y_pred)
+        y_true = [None if v is None else convert_to_binary(v) for v in y_true]
+        y_pred = [None if v is None else convert_to_binary(v) for v in y_pred]
+        correct = [1.0 if yt == yp else 0.0 for yt, yp in zip(y_true, y_pred)]
+        total = [1.0] * len(fields)
+        intermediate_weights = [yt or 0.0 for yt in y_true]
 
-        # zip_longest, not zip: a structure mismatch between pred and gold
-        # (variable-length arrays) must count the unmatched leaves as wrong,
-        # not silently drop them. The None fill never equals a 0.0/1.0 leaf.
-        y_true_leaves = y_true.tolist()
-        y_pred_leaves = y_pred.tolist()
-        size = max(len(y_true_leaves), len(y_pred_leaves))
-        correct = np.convert_to_tensor(
-            [
-                1.0 if yt == yp else 0.0
-                for yt, yp in zip_longest(y_true_leaves, y_pred_leaves)
-            ]
-        )
-        total = np.convert_to_tensor([1.0] * size)
-        intermediate_weights = np.convert_to_tensor(
-            y_true_leaves + [0.0] * (size - len(y_true_leaves))
-        )
-
-        current_correct = self.state.get("correct")
-        if current_correct:
-            correct = ragged_add(current_correct, correct)
-
-        current_total = self.state.get("total")
-        if current_total:
-            total = ragged_add(current_total, total)
-
-        current_intermediate_weights = self.state.get("intermediate_weights")
-        if current_intermediate_weights:
-            intermediate_weights = ragged_add(
-                current_intermediate_weights, intermediate_weights
-            )
-
-        self.state.update(
-            {
-                "correct": correct.tolist(),
-                "total": total.tolist(),
-                "intermediate_weights": intermediate_weights.tolist(),
-            }
+        accumulate(
+            self.state,
+            fields,
+            correct=correct,
+            total=total,
+            intermediate_weights=intermediate_weights,
         )
 
     def get_config(self):
@@ -475,7 +351,7 @@ class BinaryAccuracy(Accuracy):
 
 @synalinks_export("synalinks.metrics.CategoricalAccuracy")
 class CategoricalAccuracy(Accuracy):
-    """Computes accuracy on list / categorical structures.
+    """Label-set Jaccard; use for classification or retrieval, not free text.
 
     Formula (per field, Jaccard index over label sets):
 
@@ -565,6 +441,7 @@ class CategoricalAccuracy(Accuracy):
         average=None,
         labels=None,
         name="categorical_accuracy",
+        description=None,
         in_mask=None,
         out_mask=None,
         in_mask_pattern=None,
@@ -577,61 +454,37 @@ class CategoricalAccuracy(Accuracy):
             out_mask=out_mask,
             in_mask_pattern=in_mask_pattern,
             out_mask_pattern=out_mask_pattern,
+            description=description,
         )
         if labels is not None:
             labels = [str(label) for label in labels]
         self.labels = labels
 
     async def update_state(self, y_true, y_pred):
-        y_pred = tree.map_structure(lambda x: ops.convert_to_json_data_model(x), y_pred)
-        y_true = tree.map_structure(lambda x: ops.convert_to_json_data_model(x), y_true)
+        y_true, y_pred = apply_masks(
+            y_true,
+            y_pred,
+            in_mask=self.in_mask,
+            in_mask_pattern=self.in_mask_pattern,
+            out_mask=self.out_mask,
+            out_mask_pattern=self.out_mask_pattern,
+        )
 
-        if self.in_mask or self.in_mask_pattern:
-            y_pred = tree.map_structure(
-                lambda x: (
-                    x.in_mask(mask=self.in_mask, pattern=self.in_mask_pattern)
-                    if x is not None
-                    else x
-                ),
-                y_pred,
-            )
-            y_true = tree.map_structure(
-                lambda x: (
-                    x.in_mask(mask=self.in_mask, pattern=self.in_mask_pattern)
-                    if x is not None
-                    else x
-                ),
-                y_true,
-            )
-        if self.out_mask or self.out_mask_pattern:
-            y_pred = tree.map_structure(
-                lambda x: (
-                    x.out_mask(mask=self.out_mask, pattern=self.out_mask_pattern)
-                    if x is not None
-                    else x
-                ),
-                y_pred,
-            )
-            y_true = tree.map_structure(
-                lambda x: (
-                    x.out_mask(mask=self.out_mask, pattern=self.out_mask_pattern)
-                    if x is not None
-                    else x
-                ),
-                y_true,
-            )
-
-        if y_true is None or y_pred is None:
-            # A failed prediction yields `y_pred is None`; there is nothing to
-            # compare, so skip the sample instead of calling `.get_json()` on None.
+        if y_true is None:
             return
         y_true = tree.flatten(tree.map_structure(lambda x: x, y_true.get_json()))
-        y_pred = tree.flatten(tree.map_structure(lambda x: x, y_pred.get_json()))
+        # A failed prediction (`y_pred is None`) scores as an empty one.
+        y_pred = (
+            []
+            if y_pred is None
+            else tree.flatten(tree.map_structure(lambda x: x, y_pred.get_json()))
+        )
 
         correct = []
         total = []
         intermediate_weights = []
 
+        fields = self.labels if self.labels is not None else ["labels"]
         if self.labels is not None:
             y_true_set = {str(v) for v in y_true}
             y_pred_set = {str(v) for v in y_pred}
@@ -653,36 +506,20 @@ class CategoricalAccuracy(Accuracy):
             total.append(len(union_labels))
             intermediate_weights.append(len(y_true_labels))
 
-        correct = np.convert_to_numpy(correct)
-        total = np.convert_to_numpy(total)
-        intermediate_weights = np.convert_to_numpy(intermediate_weights)
-
-        current_correct = self.state.get("correct")
-        if current_correct:
-            correct = ragged_add(current_correct, correct)
-
-        current_total = self.state.get("total")
-        if current_total:
-            total = ragged_add(current_total, total)
-
-        current_intermediate_weights = self.state.get("intermediate_weights")
-        if current_intermediate_weights:
-            intermediate_weights = ragged_add(
-                current_intermediate_weights, intermediate_weights
-            )
-
-        self.state.update(
-            {
-                "correct": correct.tolist(),
-                "total": total.tolist(),
-                "intermediate_weights": intermediate_weights.tolist(),
-            }
+        accumulate(
+            self.state,
+            fields,
+            correct=correct,
+            total=total,
+            intermediate_weights=intermediate_weights,
         )
 
     def result(self):
         res = super().result()
-        if self.labels is not None and self.average is None and isinstance(res, list):
-            return {label: score for label, score in zip(self.labels, res)}
+        if self.labels is not None and self.average is None:
+            # One label (or no update yet) gives a single float.
+            scores = res if isinstance(res, list) else [res] * len(self.labels)
+            return dict(zip(self.labels, scores))
         return res
 
     def get_config(self):

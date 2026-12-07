@@ -171,6 +171,7 @@ from synalinks.api import SandboxException
 from synalinks.api import Score
 from synalinks.api import SelfCritique
 from synalinks.api import Sequential
+from synalinks.api import SequentialPlanSynthesis
 from synalinks.api import SimilaritySearch
 from synalinks.api import SQLAgent
 from synalinks.api import Stamp
@@ -195,6 +196,7 @@ from synalinks.api import ToolPermission
 from synalinks.api import ToolUse
 from synalinks.api import TopicAdherence
 from synalinks.api import Toxicity
+from synalinks.api import TraceDataset
 from synalinks.api import Trainable
 from synalinks.api import TurnFaithfulness
 from synalinks.api import TurnRelevancy
@@ -204,11 +206,13 @@ from synalinks.api import WeightSpaceProgrammer
 from synalinks.api import WriteInfo
 from synalinks.api import Xor
 from synalinks.api import __version__
+from synalinks.api import allow_media_root
 from synalinks.api import api_base
 from synalinks.api import backend
 from synalinks.api import callbacks
 from synalinks.api import clear_session
 from synalinks.api import config
+from synalinks.api import current_call_id
 from synalinks.api import datasets
 from synalinks.api import decision_models
 from synalinks.api import default_agent_prompt_template
@@ -218,6 +222,7 @@ from synalinks.api import default_knowledge_base
 from synalinks.api import default_language_model
 from synalinks.api import default_prompt_template
 from synalinks.api import disable_keras_backend
+from synalinks.api import disable_observability
 from synalinks.api import embedding_models
 from synalinks.api import enable_logging
 from synalinks.api import enable_observability
