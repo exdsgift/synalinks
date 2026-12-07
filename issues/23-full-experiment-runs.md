@@ -6,7 +6,7 @@
 
 **Blocked by:** 20 (Pilot run with a real LM), 22 (Report script)
 
-**Status:** in-progress
+**Status:** done
 
 - [ ] LM runs at budgets 0 and 25 for seeds 0, 1 and 2, each passing the cap check, on the model chosen in ticket 20
 - [ ] Random search at 25 evaluations for the same seeds; backprop for the same seeds if ticket 21 is done
@@ -64,3 +64,34 @@ Tool calls carry no schema, so they were never affected. That is why the runs fa
 **Credit:** the OpenRouter account has $1.39 left, which explains the 402 `in_flight_budget_exhausted`. A second rerun waits for the user to top it up.
 
 Upstream candidate: `LanguageModel` could drop `temperature` for OpenRouter models that do not support it, instead of letting `require_parameters` fail.
+
+## Final runs (2026-12-07): the delivered set
+
+The OpenRouter credit ran low ($1.39) and the Anthropic key was not a direct API key. The final set therefore runs on **`openai/gpt-5.5`**, and every condition is redone from scratch on one commit. That commit, `c86e09b8`, comes after these changes:
+- the rename to `modules/neural_networks`;
+- the `build_config` hint for the agent;
+- the end of sending a temperature: GPT-5.5 rejects `temperature=0` with a 400 and accepts only its default.
+
+This set was declared the official one before its numbers were seen. The earlier Sonnet/OpenRouter files are archived locally in `.scratch/archive/sonnet-openrouter-results/`. They are not delivered.
+
+| Condition | s0 | s1 | s2 | Mean ± std |
+| --- | --- | --- | --- | --- |
+| LM, budget 0 | 0.511 | 0.529 | 0.500 | 0.513 ± 0.015 |
+| LM, budget 10 | 0.492 | 0.619 | 0.492 | 0.534 ± 0.073 |
+| LM, budget 25 | 0.775 | 0.589 | 0.620 | 0.661 ± 0.100 |
+| Random search, budget 10 | 0.513 | 0.578 | 0.500 | 0.530 ± 0.042 |
+| Random search, budget 25 | 0.533 | 0.578 | 0.500 | 0.537 ± 0.039 |
+| Backprop (lr 0.003) | 0.972 | 0.970 | 0.969 | 0.970 ± 0.002 |
+
+**Verdict: Met.** Budget 25 minus budget 0 is +0.148 (needs ≥ +0.10), and budget 25 minus random search 25 is +0.124 (needs > 0). The LM spend is $1.32, plus $0.58 earlier on OpenRouter.
+
+**Snippet review.** One snippet is flagged: b10 s0, snippet 4, which runs `np.linalg.lstsq` on the four reward margins of its own linear probes to estimate a direction. That breaks the instruction "no iterative or least-squares fitting, not even on data you make up". The agent then ignored the result and submitted `sum_neg`, a hand-written linear rule, which scored 0.492, so the breach did not improve the reward. I read the unflagged snippets of b25 s0 and s1 by hand: they hold only hand-written hypotheses, and none of them runs a fit.
+
+**Behaviour, compared with the archived Sonnet runs.** GPT-5.5 spends its budget breadth-first:
+- it proposes and evaluates large batches of fixed hypotheses (10 linear rules, then diamonds and squares);
+- it reaches the radial structure late, if at all (b25 s0 found "outside square 0.8" = 0.75 on its last evaluation, and b25 s1 never tried a radius);
+- it does not refine a threshold.
+
+Sonnet tested a radius early and then swept the threshold, ending near 0.95. b10 s1 logged one OpenAI 400 on a call that was retried and went through; the run finished normally.
+
+**Committed:** `d13e58c2` "feat(examples): add the weight space programming results" on `feat/neural-network`: 30 files with results, trajectories, summary and plots, checked free of keys.

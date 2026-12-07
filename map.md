@@ -35,6 +35,8 @@ Tickets 10-24 in [issues/](issues/), one file each, with **Lands in** (pull requ
 
 ## Decisions so far
 
+- [23: Full experiment runs](issues/23-full-experiment-runs.md): final set on `openai/gpt-5.5`, all conditions on commit `c86e09b8`; verdict Met (b25 0.661 vs b0 0.513 and random 0.537); one `lstsq` snippet breaks the rule without helping. Before it: the rename to `modules/neural_networks` (`080efd43`) and the `build_config` hint (`6bbac23b`).
+
 <!-- one line per resolved ticket -->
 
 - [Weight-space programming: what the papers actually did](issues/01-paper-research.md): blog-post origin, no RLM; host-counted forward-pass budget and no-fitting rule to copy; sandbox + labelled data would void the budget; experiment needs prior-free task, ablations, controls, equal-budget search baseline, sweep ≥3 seeds.
@@ -49,7 +51,6 @@ Tickets 10-24 in [issues/](issues/), one file each, with **Lands in** (pull requ
 
 ## Not yet specified
 
-- Move `synalinks/src/modules/neural/` to `synalinks/src/modules/neural_networks/`, as the organizer asked on Discord (2026-12-07): imports, generated API, the docs directive and the spec. To do after ticket 23's runs; the public names (`synalinks.NeuralNetwork`) do not change.
 - The loader fix for dict-valued variable fields, as its own small PR, if implementation hits it.
 - Small upstream core fixes found in ticket 13: `Module._maybe_build` with a single input (fixed in commit `b8c500b0`, which can go upstream on its own) and `Module.get_build_config` losing the input schema (worked around in `NeuralNetwork`). From ticket 18: `Trainer.fit` (validation) and `Trainer.evaluate` average batch means, so a short last batch weighs as much as a full one (worked around with one batch per split).
 
