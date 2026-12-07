@@ -1,6 +1,6 @@
 """The LM condition: a `RecursiveLanguageModelAgent` writes the weights.
 
-    python run_rlm.py --budget {0,10,25} --seed N --model <provider>/<id>
+    python run_rlm.py --budget {0,10,25,50} --seed N --model <provider>/<id>
         --projected-cost USD --cap-usd USD
 
 It reads the API key from the variable `API_KEY_VARIABLES` names for the model's
@@ -98,7 +98,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument("--budget", type=int, choices=[0, 10, 25], required=True)
+    parser.add_argument("--budget", type=int, choices=[0, 10, 25, 50], required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument(
         "--model",

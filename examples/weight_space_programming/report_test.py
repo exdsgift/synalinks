@@ -52,6 +52,18 @@ class ReportTest(testing.TestCase):
         self.assertIn("Budget 25 minus budget 0: +0.300", text)
         self.assertIn("Budget 25 minus random search 25: +0.200", text)
 
+    def test_budget_50_is_reported_but_the_verdict_stays_on_the_registered_conditions(
+        self,
+    ):
+        # A budget 50 far above budget 25 would move the verdict if it counted.
+        text = self._report(rlm_b50=[0.95] * 3, **CRITERION_RUNS)
+
+        self.assertIn("| LM, budget 50 | 3 | 0.950 ± 0.000 |", text)
+        self.assertIn("| LM, budget 50 | s2 | 0.0123 | 12,345 | 30 |", text)
+        self.assertIn("**Met.**", text)
+        self.assertIn("Budget 25 minus budget 0: +0.300", text)
+        self.assertIn("Budget 25 minus random search 25: +0.200", text)
+
     def test_the_verdict_is_not_met_unless_both_gaps_hold(self):
         cases = {
             "gap to budget 0 below the margin": dict(rlm_b25=[0.59] * 3),

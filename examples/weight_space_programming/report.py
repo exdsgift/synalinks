@@ -24,6 +24,7 @@ CONDITIONS = {
     "rlm_b0": "LM, budget 0",
     "rlm_b10": "LM, budget 10",
     "rlm_b25": "LM, budget 25",
+    "rlm_b50": "LM, budget 50",  # declared extra: the criterion ignores it
     "random_b10": "Random search, budget 10",
     "random_b25": "Random search, budget 25",
     "backprop": "Backprop",

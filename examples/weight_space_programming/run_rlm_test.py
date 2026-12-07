@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -56,6 +58,22 @@ class RunRlmTest(testing.TestCase):
         (results / "trajectories" / "rlm_b25_s1.json").write_text("[]")
 
         run_rlm.check_cap(results, projected_cost=1.0, cap_usd=3.0)
+
+    def test_the_command_line_accepts_budget_50(self):
+        # Reaches `check_api_key`, which stops on the provider before any training.
+        command = [sys.executable, "run_rlm.py", "--seed", "0", "--projected-cost", "1"]
+        command += ["--cap-usd", "3", "--model", "gemini/test"]
+
+        for budget, accepted in (("50", True), ("7", False)):
+            with self.subTest(budget=budget):
+                run = subprocess.run(
+                    [*command, "--budget", budget],
+                    cwd=Path(run_rlm.__file__).parent,
+                    capture_output=True,
+                    text=True,
+                )
+
+                self.assertEqual("invalid choice" not in run.stderr, accepted)
 
     async def test_a_run_without_an_api_key_is_refused_before_training(self):
         await self._refused("OPENROUTER_API_KEY", {}, self._results())
