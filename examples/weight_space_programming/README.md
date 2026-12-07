@@ -174,7 +174,7 @@ A first full set, run before upstream `main` was merged into this branch, met th
 criterion too: +0.148 and +0.124. The merge changed the trainer and the format of the
 agent's messages, so every condition was run again on the merged code.
 
-**Budget 50 (extra).** The mean is 0.805 ± 0.130, 0.088 above budget 25 and 0.273 above
+**Budget 50 (extra).** The mean is 0.805 ± 0.130, 0.089 above budget 25 and 0.273 above
 random search with 50 evaluations, which stays at 0.532. The spread is wide: one seed
 reached 0.955, 1.5 points under backprop, and the other two 0.743 and 0.718, the level of
 budget 25. Three seeds cannot tell budget 50 from budget 25. All three runs spent all 50
@@ -301,8 +301,8 @@ keras.Sequential(
 
 It has 7 parameters, and `max_params` stays 1,000. With one ReLU unit both logits depend
 on the input only through one projection `w·x + b`, so the network can only cut the
-plane with a line, and no line separates two concentric rings. The ceiling of this start
-is backprop on it. `run_backprop.py --hidden N` runs the protocol above for a start of
+plane with a line, and no line separates two concentric rings. Backprop on this start
+scores 0.617 ± 0.002. `run_backprop.py --hidden N` runs the protocol above for a start of
 `N` hidden units, 3 seeds each, and the files are in `results/`:
 
 | Hidden units | 1 | 2 | 3 | 4 | 8 |
@@ -311,11 +311,13 @@ is backprop on it. `run_backprop.py --hidden N` runs the protocol above for a st
 | Test accuracy, mean ± std | 0.617 ± 0.002 | 0.757 ± 0.005 | 0.935 ± 0.018 | 0.958 ± 0.001 | 0.970 ± 0.002 |
 | Per seed | 0.618, 0.617, 0.615 | 0.756, 0.752, 0.762 | 0.938, 0.952, 0.916 | 0.959, 0.957, 0.959 | 0.972, 0.970, 0.969 |
 
-The 8-unit column is the `Backprop` row of the results below. Backprop needs 3 to 4 units
-to reach the rings. The agent may reach them by any change of the architecture:
-widening the layer, adding a layer, or writing a new network. Nothing requires the change
-to preserve what the start computes (Net2Net), and the agent never uses the start's
-weights anyway.
+The 8-unit column is the `Backprop` row of the results above. Of the 12 runs on the other
+starts, 7 picked the top of the learning-rate grid, 1e-2 (the 1-unit seed 0, the 2-unit
+seed 0, the 3-unit seeds and the 4-unit seeds 1 and 2), so the columns are what this
+grid gives, not a bound. With it, backprop needs 3 to 4 units to reach the rings. The
+agent may reach them by any change of the architecture: widening the layer, adding a
+layer, or writing a new network. Nothing requires the change to preserve what the start
+computes (Net2Net), and the agent never uses the start's weights anyway.
 
 The conditions, 3 seeds each, all on this start (`--hidden 1`, which tags the result
 files `_h1`): the LM at budget 25, random search with 25 evaluations (which perturbs the
