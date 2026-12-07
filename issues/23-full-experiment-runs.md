@@ -95,3 +95,34 @@ This set was declared the official one before its numbers were seen. The earlier
 Sonnet tested a radius early and then swept the threshold, ending near 0.95. b10 s1 logged one OpenAI 400 on a call that was retried and went through; the run finished normally.
 
 **Committed:** `d13e58c2` "feat(examples): add the weight space programming results" on `feat/neural-network`: 30 files with results, trajectories, summary and plots, checked free of keys.
+
+## Rerun after the upstream sync (2026-12-07): the delivered set
+
+CI on PR 3 failed on a Ladybug test that upstream had already fixed. The fork's `main` therefore merged upstream `main` (`3b9c6504`), and `feat/neural-network` merged that (`c7d4a781`). The merge broke 23 optimizer tests, because of two upstream changes:
+- the trainer's private `_target_key` was inlined, so the optimizer now keys its target classes itself;
+- tool messages carry their result as a JSON string, which the tests now parse.
+
+The fix is `467e1e43`. The full suite gives 3478 passed, 19 skipped and 1 failed, the known root-only nproc test. Every condition was run again on `467e1e43`. The pre-sync set is archived locally in `.scratch/archive/gpt55-pre-sync-results/`, and the README cites its verdict.
+
+| Condition | s0 | s1 | s2 | Mean ± std |
+| --- | --- | --- | --- | --- |
+| LM, budget 0 | 0.511 | 0.500 | 0.500 | 0.504 ± 0.006 |
+| LM, budget 10 | 0.523 | 0.523 | 0.523 | 0.523 ± 0.000 |
+| LM, budget 25 | 0.743 | 0.667 | 0.740 | 0.717 ± 0.043 |
+| Random search, budget 10 | 0.513 | 0.578 | 0.500 | 0.530 ± 0.042 |
+| Random search, budget 25 | 0.533 | 0.578 | 0.500 | 0.537 ± 0.039 |
+| Backprop (lr 0.003) | 0.972 | 0.970 | 0.969 | 0.970 ± 0.002 |
+
+**Verdict: Met.** +0.213 over budget 0 and +0.180 over random search 25. These 9 runs cost $1.47, so the LM total is $3.37 out of $32.40.
+
+**Snippet review.** None of the 40 snippets is flagged, and none contains `linalg`, `polyfit`, `scipy`, `sklearn` or `minimize`. I read the budget 25 snippets by hand: they hold only hand-written hypotheses and their evaluation.
+
+**Behaviour.**
+- At budget 10 all three seeds submit the same rule, `x0 − x1 > 0` for "b" (0.545 on train), hence the identical 0.523.
+- At budget 25:
+  - s0 combines two probes into "b when |x0| > 1" and submits it without evaluating it (0.743);
+  - s2 finds a lower-left corner (0.740);
+  - s1 finds "outside square 0.75" (0.667).
+- No run finds the ring.
+
+**Committed:** `e8ad3fc4` "docs(examples): rerun the experiment on the merged code"; PR 3 body updated.
