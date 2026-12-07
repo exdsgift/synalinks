@@ -93,7 +93,9 @@ class RunRlmTest(testing.TestCase):
         results = Path(self.get_temp_dir())
         with (
             mock.patch.dict(os.environ, KEY),
-            mock.patch.object(run_rlm.task, "run", mock.AsyncMock(return_value=0.5)),
+            mock.patch.object(
+                run_rlm.task, "run", mock.AsyncMock(return_value=(0.5, {}))
+            ),
             self.assertRaisesRegex(SystemExit, "No language model call succeeded"),
         ):
             await run_rlm.main(25, 0, "openrouter/test", 1.0, 30.0, results)
@@ -114,11 +116,16 @@ class RunRlmTest(testing.TestCase):
             set(result),
             {"budget", "seed", "test_accuracy", "evaluate_seconds", "wall_seconds"}
             | {"prompt_tokens", "completion_tokens", "total_tokens", "cost", "model"}
+            | {"start_parameters", "parameters", "layer_widths"}
             | set(COUNTERS),
         )
         self.assertEqual((result["budget"], result["seed"]), (25, 3))
         self.assertEqual(result["model"], "openrouter/test")
         self.assertEqual(result["evaluations_used"], 1)
+        self.assertEqual(
+            (result["start_parameters"], result["parameters"], result["layer_widths"]),
+            (42, 42, [8, 2]),
+        )
         self.assertEqual(len(result["evaluate_seconds"]), 1)
         self.assertGreater(result["prompt_tokens"], 0)
         self.assertGreater(result["completion_tokens"], 0)
@@ -130,3 +137,19 @@ class RunRlmTest(testing.TestCase):
             (results / "trajectories" / "rlm_b25_s3.json").read_text()
         )
         self.assertIn(SNIPPETS[0], json.dumps(trajectory))
+
+    async def test_a_run_on_a_smaller_start_writes_a_tagged_file_with_its_size(self):
+        results = Path(self.get_temp_dir())
+        responses = [Response(r) for r in scripted_agent(SNIPPETS)]
+        with (
+            mock.patch.dict(os.environ, KEY),
+            mock.patch("litellm.acompletion", side_effect=responses),
+        ):
+            await run_rlm.main(25, 3, "openrouter/test", 1.0, 30.0, results, hidden=1)
+
+        result = json.loads((results / "rlm_h1_b25_s3.json").read_text())
+        self.assertEqual(
+            (result["start_parameters"], result["parameters"], result["layer_widths"]),
+            (7, 7, [1, 2]),
+        )
+        self.assertTrue((results / "trajectories" / "rlm_h1_b25_s3.json").exists())

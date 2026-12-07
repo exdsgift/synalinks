@@ -5,6 +5,7 @@ concentric rings. Every script imports this module, so that all conditions share
 the data, the starting network, the program and the `fit` call.
 """
 
+import math
 import os
 from typing import Literal
 
@@ -17,6 +18,7 @@ NOISE = 0.25  # standard deviation of the radius
 SPLIT_SIZES = (200, 200, 1000)  # train, validation, test
 LABELS = ("a", "b")
 MAX_PARAMS = 1_000
+HIDDEN = 8  # units of the hidden layer of the default starting network
 DESCRIPTION = "Binary classification of points with two numeric features"
 # The agent's settings. The model id is an argument of `run_rlm.py`. No temperature:
 # reasoning models such as GPT-5.5 accept only their default.
@@ -51,8 +53,16 @@ def make_data():
     return [_split(rng, size) for size in SPLIT_SIZES]
 
 
-def starting_network(seed):
-    """The 42-parameter MLP every condition starts from, initialized with `seed`."""
+def variant(hidden):
+    """The tag a result file name gets when the start is not the default one."""
+    return "" if hidden == HIDDEN else f"_h{hidden}"
+
+
+def starting_network(seed, hidden=HIDDEN):
+    """The MLP every condition starts from, initialized with `seed`.
+
+    With the default `hidden` it has 42 parameters, with 1 unit it has 7.
+    """
     # Keras binds its backend when it is imported: numpy needs no accelerator.
     os.environ.setdefault("KERAS_BACKEND", "numpy")
     import keras
@@ -61,17 +71,28 @@ def starting_network(seed):
     return keras.Sequential(
         [
             keras.Input((2,), name="features"),
-            keras.layers.Dense(8, activation="relu", name="hidden"),
+            keras.layers.Dense(hidden, activation="relu", name="hidden"),
             keras.layers.Dense(2, name="output"),
         ],
         name="network",
     )
 
 
-async def build_program(seed):
+def network_size(weights):
+    """`(parameters, layer widths)` of weight records: a Dense kernel is `[in, units]`."""
+    widths = [record["shape"][1] for record in weights if len(record["shape"]) == 2]
+    return sum(math.prod(record["shape"]) for record in weights), widths
+
+
+def _size(program):
+    parameters, widths = network_size(program.trainable_variables[0].get("weights"))
+    return {"parameters": parameters, "layer_widths": widths}
+
+
+async def build_program(seed, hidden=HIDDEN):
     inputs = synalinks.Input(data_model=Features)
     outputs = await synalinks.NeuralNetwork(
-        model=starting_network(seed),
+        model=starting_network(seed, hidden),
         data_model=Label,
         max_params=MAX_PARAMS,
         description=DESCRIPTION,
@@ -79,10 +100,12 @@ async def build_program(seed):
     return synalinks.Program(inputs=inputs, outputs=outputs)
 
 
-async def run(optimizer, seed):
-    """Train the program with `optimizer` and return its test accuracy."""
+async def run(optimizer, seed, hidden=HIDDEN):
+    """Train the program with `optimizer`, and return its test accuracy and the size of
+    the network it keeps next to the one it started from."""
     (x_train, y_train), (x_val, y_val), (x_test, y_test) = make_data()
-    program = await build_program(seed)
+    program = await build_program(seed, hidden)
+    start = _size(program)
     program.compile(reward=synalinks.rewards.ExactMatch(), optimizer=optimizer)
     # One epoch of one batch is one proposal, and every child is scored on the
     # whole validation split.
@@ -100,4 +123,5 @@ async def run(optimizer, seed):
     metrics = await program.evaluate(
         x=x_test, y=y_test, batch_size=len(x_test), verbose=0
     )
-    return metrics["reward"]  # the mean of ExactMatch is the accuracy
+    size = {"start_parameters": start["parameters"], **_size(program)}
+    return metrics["reward"], size  # the mean of ExactMatch is the accuracy

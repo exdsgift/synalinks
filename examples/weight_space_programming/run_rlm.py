@@ -1,13 +1,14 @@
 """The LM condition: a `RecursiveLanguageModelAgent` writes the weights.
 
     python run_rlm.py --budget {0,10,25,50} --seed N --model <provider>/<id>
-        --projected-cost USD --cap-usd USD
+        --projected-cost USD --cap-usd USD [--hidden UNITS]
 
 It reads the API key from the variable `API_KEY_VARIABLES` names for the model's
 provider, and refuses to start when the cost of the earlier runs plus
 `--projected-cost` would exceed `--cap-usd`. The result goes to
 `results/rlm_b<budget>_s<seed>.json` and the agent's messages to
-`results/trajectories/rlm_b<budget>_s<seed>.json`.
+`results/trajectories/rlm_b<budget>_s<seed>.json`. A start with `--hidden` other than
+the default 8 units writes `rlm_h<units>_b<budget>_s<seed>.json` instead.
 """
 
 import argparse
@@ -57,8 +58,10 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2))
 
 
-async def main(budget, seed, model, projected_cost, cap_usd, results=RESULTS):
-    path = results / f"rlm_b{budget}_s{seed}.json"
+async def main(
+    budget, seed, model, projected_cost, cap_usd, results=RESULTS, hidden=task.HIDDEN
+):
+    path = results / f"rlm{task.variant(hidden)}_b{budget}_s{seed}.json"
     check_api_key(model)
     check_cap(results, projected_cost, cap_usd)
     if path.exists():  # overwriting it would drop its cost from the spend of the cap
@@ -70,7 +73,7 @@ async def main(budget, seed, model, projected_cost, cap_usd, results=RESULTS):
         timeout=task.TIMEOUT,
     )
     started = time.perf_counter()
-    accuracy = await task.run(optimizer, seed)
+    accuracy, size = await task.run(optimizer, seed, hidden)
     language_model = optimizer.language_model
     # `LanguageModel` swallows a failed call, so a bad key would still train and write.
     if not language_model.cumulated_calls:
@@ -79,6 +82,7 @@ async def main(budget, seed, model, projected_cost, cap_usd, results=RESULTS):
         "budget": budget,
         "seed": seed,
         "test_accuracy": accuracy,
+        **size,
         **{name: getattr(optimizer, name) for name in COUNTERS},
         "evaluate_seconds": optimizer.evaluate_seconds,
         "wall_seconds": time.perf_counter() - started,
@@ -105,9 +109,17 @@ if __name__ == "__main__":
         required=True,
         help="a litellm id: `openrouter/...`, `anthropic/...` or `openai/...`",
     )
+    parser.add_argument("--hidden", type=int, default=task.HIDDEN, help="start units")
     parser.add_argument("--projected-cost", type=float, required=True, help="USD per run")
     parser.add_argument("--cap-usd", type=float, required=True)
     args = parser.parse_args()
     asyncio.run(
-        main(args.budget, args.seed, args.model, args.projected_cost, args.cap_usd)
+        main(
+            args.budget,
+            args.seed,
+            args.model,
+            args.projected_cost,
+            args.cap_usd,
+            hidden=args.hidden,
+        )
     )
