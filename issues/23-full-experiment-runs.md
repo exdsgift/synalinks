@@ -45,3 +45,22 @@ The cause: `LanguageModel` sets `provider.require_parameters=True` for OpenRoute
 None of them uses a gradient or a fit, and no search ran inside the sandbox. A failed run's trajectory is lost (`last_trajectory=None`), so for b25 s1 and b10 s0 the report shows "Snippets run: 0" even though code did run. The b25 s1 trajectory, read from the warning, also shows the agent changed `units` without updating `build_config` and got the `InvalidNetworkError`.
 
 **Open:** rerun the three API-failed runs (keeping the failed files and their cost) or report them as they are; then commit.
+
+## Rerun 1 (2026-12-07) and the cause of the 404
+
+The rerun of b25 s1, b10 s0 and b10 s2 failed again:
+- b25 s1: a DNS error inside Docker, which was transient.
+- b10 s0: a DNS error, then a 404.
+- b10 s2: a 402, then a 404 after 4 turns, ending at 0.492.
+
+All three files are set aside as `results/rlm_apierror_*.json`. The report ignores them, but their cost still counts against the cap.
+
+**Root cause of the 404.** None of the five OpenRouter endpoints of Claude Sonnet 5.5 lists `temperature` among its supported parameters. `LanguageModel` sets `provider.require_parameters=True` on every call that uses a schema. A test of six tiny requests showed the effect: require_parameters with temperature gives a 404 every time (2/2), and without temperature it succeeds (2/2).
+
+Tool calls carry no schema, so they were never affected. That is why the runs failed only when the agent fell back to a call that uses a schema.
+
+**Fix:** `task.py` and `run_rlm.py` stop sending a temperature, and the spec's LM settings are amended. The 404 never affected the runs that succeeded, because they made only tool calls, and the endpoints ignore an unsupported temperature anyway. Their settings are therefore unchanged in practice. `run_rlm_test.py` and `report_test.py` pass (14).
+
+**Credit:** the OpenRouter account has $1.39 left, which explains the 402 `in_flight_budget_exhausted`. A second rerun waits for the user to top it up.
+
+Upstream candidate: `LanguageModel` could drop `temperature` for OpenRouter models that do not support it, instead of letting `require_parameters` fail.
