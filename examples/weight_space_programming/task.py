@@ -18,8 +18,8 @@ SPLIT_SIZES = (200, 200, 1000)  # train, validation, test
 LABELS = ("a", "b")
 MAX_PARAMS = 1_000
 DESCRIPTION = "Binary classification of points with two numeric features"
-# The agent's settings. The model id is an argument of `run_rlm.py`.
-TEMPERATURE = 0.0
+# The agent's settings. The model id is an argument of `run_rlm.py`. No temperature:
+# reasoning models such as GPT-5.5 accept only their default.
 MAX_ITERATIONS = 30
 TIMEOUT = 60
 

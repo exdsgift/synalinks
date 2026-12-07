@@ -1,12 +1,13 @@
 """The LM condition: a `RecursiveLanguageModelAgent` writes the weights.
 
-    python run_rlm.py --budget {0,10,25} --seed N --model openrouter/<id>
+    python run_rlm.py --budget {0,10,25} --seed N --model <provider>/<id>
         --projected-cost USD --cap-usd USD
 
-It reads the API key from the environment variable `API_KEY_VARIABLE`, and refuses
-to start when the cost of the earlier runs plus `--projected-cost` would exceed
-`--cap-usd`. The result goes to `results/rlm_b<budget>_s<seed>.json` and the agent's
-messages to `results/trajectories/rlm_b<budget>_s<seed>.json`.
+It reads the API key from the variable `API_KEY_VARIABLES` names for the model's
+provider, and refuses to start when the cost of the earlier runs plus
+`--projected-cost` would exceed `--cap-usd`. The result goes to
+`results/rlm_b<budget>_s<seed>.json` and the agent's messages to
+`results/trajectories/rlm_b<budget>_s<seed>.json`.
 """
 
 import argparse
@@ -21,13 +22,24 @@ import task
 import synalinks
 from synalinks.src.optimizers.weight_space_programmer import COUNTERS
 
-API_KEY_VARIABLE = "OPENROUTER_API_KEY"  # the one litellm reads for `openrouter/...`
+# The variable litellm reads the key from, by the provider prefix of the model id.
+API_KEY_VARIABLES = {
+    "openrouter": "OPENROUTER_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "openai": "OPENAI_API_KEY",
+}
 RESULTS = Path(__file__).parent / "results"
 
 
-def check_api_key():
-    if not os.environ.get(API_KEY_VARIABLE):
-        raise SystemExit(f"Set {API_KEY_VARIABLE} to your OpenRouter API key.")
+def check_api_key(model):
+    provider = model.split("/", 1)[0]
+    variable = API_KEY_VARIABLES.get(provider)
+    if variable is None:
+        raise SystemExit(
+            f"Unsupported provider `{provider}`: use {sorted(API_KEY_VARIABLES)}."
+        )
+    if not os.environ.get(variable):
+        raise SystemExit(f"Set {variable} to your `{provider}` API key.")
 
 
 def check_cap(results, projected_cost, cap_usd):
@@ -47,12 +59,12 @@ def write_json(path, data):
 
 async def main(budget, seed, model, projected_cost, cap_usd, results=RESULTS):
     path = results / f"rlm_b{budget}_s{seed}.json"
-    check_api_key()
+    check_api_key(model)
     check_cap(results, projected_cost, cap_usd)
     if path.exists():  # overwriting it would drop its cost from the spend of the cap
         raise SystemExit(f"{path} exists: delete it, or rename it keeping `rlm_` first.")
     optimizer = synalinks.WeightSpaceProgrammer(
-        language_model=synalinks.LanguageModel(model=model, temperature=task.TEMPERATURE),
+        language_model=synalinks.LanguageModel(model=model),
         max_evaluations=budget,
         max_iterations=task.MAX_ITERATIONS,
         timeout=task.TIMEOUT,
@@ -88,7 +100,11 @@ if __name__ == "__main__":
     )
     parser.add_argument("--budget", type=int, choices=[0, 10, 25], required=True)
     parser.add_argument("--seed", type=int, required=True)
-    parser.add_argument("--model", required=True, help="a litellm id, `openrouter/...`")
+    parser.add_argument(
+        "--model",
+        required=True,
+        help="a litellm id: `openrouter/...`, `anthropic/...` or `openai/...`",
+    )
     parser.add_argument("--projected-cost", type=float, required=True, help="USD per run")
     parser.add_argument("--cap-usd", type=float, required=True)
     args = parser.parse_args()

@@ -12,7 +12,7 @@ from synalinks.src.optimizers.weight_space_programmer import COUNTERS
 # with the optional `synalinks[neural]` extra.
 from synalinks.src.optimizers.weight_space_programmer_test import scripted_agent
 
-KEY = {run_rlm.API_KEY_VARIABLE: "test-key"}
+KEY = {"OPENROUTER_API_KEY": "test-key"}
 SNIPPETS = [  # propose the starting network, evaluate it, submit it
     "c1 = propose(inputs['architecture'], inputs['weights'])['candidate_id']",
     "print(evaluate(c1))",
@@ -35,14 +35,14 @@ class RunRlmTest(testing.TestCase):
             (results / f"{name}.json").write_text(json.dumps({"cost": cost}))
         return results
 
-    async def _refused(self, pattern, environ, results):
+    async def _refused(self, pattern, environ, results, model="openrouter/test"):
         """Check that `main` stops with `pattern` and trains nothing."""
         with (
             mock.patch.dict(os.environ, environ, clear=True),
             mock.patch.object(run_rlm.task, "run") as run,
             self.assertRaisesRegex(SystemExit, pattern),
         ):
-            await run_rlm.main(25, 0, "openrouter/test", 1.0, 3.0, results)
+            await run_rlm.main(25, 0, model, 1.0, 3.0, results)
         run.assert_not_called()
 
     async def test_a_run_over_the_cap_is_refused_before_training(self):
@@ -58,7 +58,13 @@ class RunRlmTest(testing.TestCase):
         run_rlm.check_cap(results, projected_cost=1.0, cap_usd=3.0)
 
     async def test_a_run_without_an_api_key_is_refused_before_training(self):
-        await self._refused(run_rlm.API_KEY_VARIABLE, {}, self._results())
+        await self._refused("OPENROUTER_API_KEY", {}, self._results())
+
+    async def test_the_key_is_the_one_of_the_model_provider(self):
+        results = self._results()
+
+        await self._refused("ANTHROPIC_API_KEY", KEY, results, "anthropic/test")
+        await self._refused("Unsupported provider `gemini`", KEY, results, "gemini/test")
 
     async def test_a_result_is_never_overwritten(self):
         results = self._results(rlm_b25_s0=0.1)
