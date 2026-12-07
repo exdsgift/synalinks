@@ -1,0 +1,28 @@
+{
+  "budget": 10,
+  "seed": 2,
+  "test_accuracy": 0.492000013589859,
+  "agent_turns": 4,
+  "code_executions": 4,
+  "evaluations_used": 10,
+  "rejected_candidates": 0,
+  "failed_proposals": 0,
+  "evaluate_seconds": [
+    0.3732261729996935,
+    0.42466622700021617,
+    0.3403938209999069,
+    0.33720620199983387,
+    0.3489784920002421,
+    0.34233250899978884,
+    0.3404791620000651,
+    0.34351104600000326,
+    0.34931359500023973,
+    0.9791335720001371
+  ],
+  "wall_seconds": 53.045616613999755,
+  "prompt_tokens": 15602,
+  "completion_tokens": 2001,
+  "total_tokens": 17603,
+  "cost": 0.096568,
+  "model": "openai/gpt-5.5"
+}

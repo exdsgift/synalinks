@@ -1,0 +1,108 @@
+[
+  {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "call_ae32991df6b04153ad116339b5af3cac",
+        "type": "function",
+        "function": {
+          "name": "run_python_code",
+          "arguments": "{\"code\": \"import json, numpy as np, math, copy\\nprint(inputs['description'])\\nprint(inputs['input_fields'], inputs['output_fields'])\\narch=json.loads(inputs['architecture'])\\nprint(json.dumps(arch, indent=2)[:4000])\\nprint('weights')\\nfor w in inputs['weights']:\\n    print(w['path'], w['shape'], w['values'][:10])\\nprint('maxeval', inputs['max_evaluations'], 'parent_reward', inputs['parent_reward'])\\nprint('eval parent', evaluate('parent'))\"}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "content": {
+      "stdout": "Binary classification of points with two numeric features\n[{'name': 'x0', 'type': 'float'}, {'name': 'x1', 'type': 'float'}] [{'name': 'label', 'type': 'str', 'allowed_values': ['a', 'b']}]\n{\n  \"build_config\": {\n    \"input_shape\": [\n      null,\n      2\n    ]\n  },\n  \"class_name\": \"Sequential\",\n  \"config\": {\n    \"dtype\": {\n      \"class_name\": \"DTypePolicy\",\n      \"config\": {\n        \"name\": \"float32\"\n      },\n      \"module\": \"keras\",\n      \"registered_name\": null\n    },\n    \"layers\": [\n      {\n        \"class_name\": \"InputLayer\",\n        \"config\": {\n          \"batch_shape\": [\n            null,\n            2\n          ],\n          \"dtype\": \"float32\",\n          \"name\": \"features\",\n          \"optional\": false,\n          \"ragged\": false,\n          \"sparse\": false\n        },\n        \"module\": \"keras.layers\",\n        \"registered_name\": null\n      },\n      {\n        \"build_config\": {\n          \"input_shape\": [\n            null,\n            2\n          ]\n        },\n        \"class_name\": \"Dense\",\n        \"config\": {\n          \"activation\": \"relu\",\n          \"bias_constraint\": null,\n          \"bias_initializer\": {\n            \"class_name\": \"Zeros\",\n            \"config\": {},\n            \"module\": \"keras.initializers\",\n            \"registered_name\": null\n          },\n          \"bias_regularizer\": null,\n          \"dtype\": {\n            \"class_name\": \"DTypePolicy\",\n            \"config\": {\n              \"name\": \"float32\"\n            },\n            \"module\": \"keras\",\n            \"registered_name\": null\n          },\n          \"kernel_constraint\": null,\n          \"kernel_initializer\": {\n            \"class_name\": \"GlorotUniform\",\n            \"config\": {\n              \"input_axes\": null,\n              \"output_axes\": null,\n              \"seed\": null\n            },\n            \"module\": \"keras.initializers\",\n            \"registered_name\": null\n          },\n          \"kernel_regularizer\": null,\n          \"name\": \"hidden\",\n          \"quantization_config\": null,\n          \"trainable\": true,\n          \"units\": 8,\n          \"use_bias\": true\n        },\n        \"module\": \"keras.layers\",\n        \"registered_name\": null\n      },\n      {\n        \"build_config\": {\n          \"input_shape\": [\n            null,\n            8\n          ]\n        },\n        \"class_name\": \"Dense\",\n        \"config\": {\n          \"activation\": \"linear\",\n          \"bias_constraint\": null,\n          \"bias_initializer\": {\n            \"class_name\": \"Zeros\",\n            \"config\": {},\n            \"module\": \"keras.initializers\",\n            \"registered_name\": null\n          },\n          \"bias_regularizer\": null,\n          \"dtype\": {\n            \"class_name\": \"DTypePolicy\",\n            \"config\": {\n              \"name\": \"float32\"\n            },\n            \"module\": \"keras\",\n            \"registered_name\": null\n          },\n          \"kernel_constraint\": null,\n          \"kernel_initializer\": {\n            \"class_name\": \"GlorotUniform\",\n            \"config\": {\n              \"input_axes\": null,\n              \"output_axes\": null,\n              \"seed\": null\n            },\n            \"module\": \"keras.initializers\",\n            \"registered_name\": null\n          },\n          \"kernel_regularizer\": null,\n          \"name\": \"output\",\n          \"quantization_config\": null,\n          \"trainable\": true,\n          \"units\": 2,\n          \"use_bias\": true\n        },\n        \"module\": \"keras.layers\",\n        \"registered_name\": null\n      }\n    ],\n    \"name\": \"network\",\n    \"trainable\": true\n  },\n  \"module\": \"keras\",\n  \"registered_name\": null\n}\nweights\nnetwork/hidden/kernel [2, 8] [-0.34751275181770325, 0.6646988987922668, 0.16076460480690002, -0.3044640123844147, 0.08923137933015823, -0.2663610577583313, 0.4089919924736023, 0.11225015670061111, -0.6126254796981812, -0.41913333535194397]\nnetwork/hidden/bias [8] [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]\nnetwork/output/kernel [8, 2] [-0.4037648141384125, -0.47769635915756226, 0.13715028762817383, 0.022019321098923683, 0.6716787815093994, 0.6603769659996033, -0.5413382649421692, 0.7018231153488159, 0.5335567593574524, -0.07365039736032486]\nnetwork/output/bias [2] [0.0, 0.0]\nmaxeval 10 parent_reward 0.48\neval parent {'reward': 0.48, 'reward_by_class': {'{\"label\": \"b\"}': 0.39, '{\"label\": \"a\"}': 0.57}}"
+    },
+    "tool_call_id": "call_ae32991df6b04153ad116339b5af3cac"
+  },
+  {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "call_fd2034bd672d44a2869c1ab0b38b3be8",
+        "type": "function",
+        "function": {
+          "name": "run_python_code",
+          "arguments": "{\"code\":\"import json, copy, numpy as np, math\\nbase_arch=json.loads(inputs['architecture'])\\nbase_weights=copy.deepcopy(inputs['weights'])\\n\\ndef make_weights_for_linear(w,b, scale=1.0, invert=False):\\n    # predicts b if w.x+b >0, unless invert swaps sign\\n    w=np.array(w,dtype=float)*scale; b=float(b)*scale\\n    if invert:\\n        w=-w; b=-b\\n    rec=[]\\n    hk=np.zeros((2,8), dtype=np.float32); hb=np.zeros(8,dtype=np.float32)\\n    hk[:,0]=w; hb[0]=b\\n    hk[:,1]=-w; hb[1]=-b\\n    ok=np.zeros((8,2), dtype=np.float32); ob=np.zeros(2,dtype=np.float32)\\n    # class a logit 0, b logit = relu(f)-relu(-f)=f\\n    ok[0,1]=1.0; ok[1,1]=-1.0\\n    for path, arr in [('network/hidden/kernel',hk),('network/hidden/bias',hb),('network/output/kernel',ok),('network/output/bias',ob)]:\\n        rec.append({'path':path,'shape':list(arr.shape),'values':arr.flatten().tolist()})\\n    return rec\\n\\ndef propose_linear(name,w,b, invert=False):\\n    res=propose(json.dumps(base_arch), make_weights_for_linear(w,b,invert=invert))\\n    print(name, res)\\n    return res.get('candidate_id')\\n\\ncands={}\\nfor name,w,b,inv in [\\n    ('const_b',[0,0],1,False),('const_a',[0,0],1,True),\\n    ('x0_pos',[1,0],0,False),('x0_neg',[1,0],0,True),\\n    ('x1_pos',[0,1],0,False),('x1_neg',[0,1],0,True),\\n    ('sum_pos',[1,1],0,False),('sum_neg',[1,1],0,True),\\n    ('diff_pos',[1,-1],0,False),('diff_neg',[1,-1],0,True),\\n]:\\n    cands[name]=propose_linear(name,w,b,inv)\\nprint('cands', cands)\\n# evaluate selected; budget after parent 9 left. Let's do constants and signs maybe 8.\\nfor name in ['const_a','const_b','x0_pos','x0_neg','x1_pos','x1_neg','sum_pos','diff_pos','sum_neg']:\\n    print('EVAL', name, evaluate(cands[name]))\\n\"}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "content": {
+      "stdout": "const_b {'candidate_id': 'c1'}\nconst_a {'candidate_id': 'c2'}\nx0_pos {'candidate_id': 'c3'}\nx0_neg {'candidate_id': 'c4'}\nx1_pos {'candidate_id': 'c5'}\nx1_neg {'candidate_id': 'c6'}\nsum_pos {'candidate_id': 'c7'}\nsum_neg {'candidate_id': 'c8'}\ndiff_pos {'candidate_id': 'c9'}\ndiff_neg {'candidate_id': 'c10'}\ncands {'const_b': 'c1', 'const_a': 'c2', 'x0_pos': 'c3', 'x0_neg': 'c4', 'x1_pos': 'c5', 'x1_neg': 'c6', 'sum_pos': 'c7', 'sum_neg': 'c8', 'diff_pos': 'c9', 'diff_neg': 'c10'}\nEVAL const_a {'reward': 0.5, 'reward_by_class': {'{\"label\": \"b\"}': 0.0, '{\"label\": \"a\"}': 1.0}}\nEVAL const_b {'reward': 0.5, 'reward_by_class': {'{\"label\": \"b\"}': 1.0, '{\"label\": \"a\"}': 0.0}}\nEVAL x0_pos {'reward': 0.47, 'reward_by_class': {'{\"label\": \"b\"}': 0.43, '{\"label\": \"a\"}': 0.51}}\nEVAL x0_neg {'reward': 0.53, 'reward_by_class': {'{\"label\": \"b\"}': 0.57, '{\"label\": \"a\"}': 0.49}}\nEVAL x1_pos {'reward': 0.455, 'reward_by_class': {'{\"label\": \"b\"}': 0.41, '{\"label\": \"a\"}': 0.5}}\nEVAL x1_neg {'reward': 0.545, 'reward_by_class': {'{\"label\": \"b\"}': 0.59, '{\"label\": \"a\"}': 0.5}}\nEVAL sum_pos {'reward': 0.435, 'reward_by_class': {'{\"label\": \"b\"}': 0.38, '{\"label\": \"a\"}': 0.49}}\nEVAL diff_pos {'reward': 0.545, 'reward_by_class': {'{\"label\": \"b\"}': 0.49, '{\"label\": \"a\"}': 0.6}}\nEVAL sum_neg {'reward': 0.565, 'reward_by_class': {'{\"label\": \"b\"}': 0.62, '{\"label\": \"a\"}': 0.51}}"
+    },
+    "tool_call_id": "call_fd2034bd672d44a2869c1ab0b38b3be8"
+  },
+  {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "call_f916294021c84b3e902b8f1522cb88f3",
+        "type": "function",
+        "function": {
+          "name": "run_python_code",
+          "arguments": "{\"code\":\"# no eval, just compute regions of a weighted vote on grid\\nimport numpy as np\\nweights_vote=(0.06,0.09,0.13,0.09) # x0neg,x1neg,sumneg,diffpos\\npts=[]\\nfor x0 in [-.75,-.25,.25,.75]:\\n for x1 in [-.75,-.25,.25,.75]:\\n  h=[1 if x0<0 else -1,1 if x1<0 else -1,1 if x0+x1<0 else -1,1 if x0-x1>0 else -1]\\n  sc=sum(w*s for w,s in zip(weights_vote,h))\\n  pts.append((x0,x1,sc))\\nprint(pts)\"}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "content": {
+      "stdout": "[(-0.75, -0.75, 0.19), (-0.75, -0.25, 0.19), (-0.75, 0.25, 0.010000000000000009), (-0.75, 0.75, -0.25), (-0.25, -0.75, 0.37), (-0.25, -0.25, 0.19), (-0.25, 0.25, -0.25), (-0.25, 0.75, -0.25), (0.25, -0.75, 0.25), (0.25, -0.25, -0.010000000000000009), (0.25, 0.25, -0.37), (0.25, 0.75, -0.37), (0.75, -0.75, -0.010000000000000009), (0.75, -0.25, -0.010000000000000009), (0.75, 0.25, -0.19), (0.75, 0.75, -0.37)]"
+    },
+    "tool_call_id": "call_f916294021c84b3e902b8f1522cb88f3"
+  },
+  {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "call_7883ca4e0eac4a828b7b1a0348899729",
+        "type": "function",
+        "function": {
+          "name": "run_python_code",
+          "arguments": "{\"code\":\"import numpy as np\\nA=np.array([[-1,0],[0,-1],[-1,-1],[1,-1]],float)\\ny=np.array([.06,.09,.13,.09])\\nprint(np.linalg.lstsq(A,y,rcond=None)[0])\\n# v for b if v.x>0\\n\"}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "content": {
+      "stdout": "[-0.03333333 -0.10333333]"
+    },
+    "tool_call_id": "call_7883ca4e0eac4a828b7b1a0348899729"
+  },
+  {
+    "role": "assistant",
+    "content": "",
+    "tool_calls": [
+      {
+        "id": "call_a071e512a5fd4f47ae0b368578cbde36",
+        "type": "function",
+        "function": {
+          "name": "run_python_code",
+          "arguments": "{\"code\":\"submit(result={'candidate_id': cands['sum_neg']})\"}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "content": {
+      "stdout": "",
+      "submit": "accepted"
+    },
+    "tool_call_id": "call_a071e512a5fd4f47ae0b368578cbde36"
+  }
+]
