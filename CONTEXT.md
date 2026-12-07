@@ -27,3 +27,7 @@
 **Rejected candidate**: a `propose` call that fails validation or is refused because the candidate store is full; it costs no evaluation and is counted.
 
 **Failed proposal**: a proposal that ends with no valid candidate, so the variable stays unchanged; it is counted. Choosing the parent also leaves the variable unchanged, but it is a choice, not a failure.
+
+**Supplanting**: replacing one LM-driven module of a program (for example a `Decision`) with a NeuralNetwork that does the same job. The supplanted module costs one LM call per prediction; the supplanting network costs none. _Avoid_: "compiling", which names the subject's longer-term idea of turning a whole program into networks, one module at a time.
+
+**Domain prior**: what the LM knows about the meaning of the input fields (their names and descriptions) before it sees any score. A prior-free task, such as the two rings, gives the LM none.

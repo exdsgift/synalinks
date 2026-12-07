@@ -58,4 +58,4 @@ Tickets 10-24 in [issues/](issues/), one file each, with **Lands in** (pull requ
 
 ## Out of scope
 
-- Extensions from the issue's "welcome directions": pure NumPy variant with `from_keras`/`to_keras`, other agent scaffolds, generalizing the optimizer to Instructions/PythonScript (OMEGA benchmark), feature-label translation adapter, networks replacing Decision/Generator/ChainOfThought. Out because the destination is the three core pieces; revisit as a fresh effort.
+- Extensions from the issue's "welcome directions": pure NumPy variant with `from_keras`/`to_keras`, other agent scaffolds, generalizing the optimizer to Instructions/PythonScript (OMEGA benchmark), feature-label translation adapter, networks replacing Generator/ChainOfThought. Networks replacing a Decision came back as a second experiment: [25: Demo: a network supplants a Decision](issues/25-supplanting-demo.md). Out because the destination is the three core pieces; revisit as a fresh effort.
