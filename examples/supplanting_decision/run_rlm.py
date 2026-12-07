@@ -23,14 +23,20 @@ import synalinks
 from synalinks.src.optimizers.weight_space_programmer import COUNTERS
 
 RESULTS = Path(__file__).parent / "results"
+FOLDERS = ("trajectories", "networks")
 
 
 async def main(budget, n, seed, model, projected_cost, cap_usd, results=RESULTS):
     path = results / f"rlm_b{budget}_n{n}_s{seed}.json"
     guards.check_api_key(model)
     guards.check_cap(results, projected_cost, cap_usd)
-    if path.exists():  # overwriting it would drop its cost from the spend of the cap
-        raise SystemExit(f"{path} exists: delete it, or move it out of `results/`.")
+    # Overwriting the result would drop its cost from the spend of the cap.
+    for existing in (path, *(results / folder / path.name for folder in FOLDERS)):
+        if existing.exists():
+            raise SystemExit(
+                f"{existing} exists: a run never overwrites a file. Move it to a "
+                "subfolder of `results/`, where its cost still counts in the cap."
+            )
     optimizer = synalinks.WeightSpaceProgrammer(
         language_model=synalinks.LanguageModel(model=model),
         max_evaluations=budget,

@@ -26,7 +26,10 @@ async def main(model, projected_cost, cap_usd, results=RESULTS):
     guards.check_api_key(model)
     guards.check_cap(results, projected_cost, cap_usd)
     if path.exists():  # overwriting it would drop its cost from the spend of the cap
-        raise SystemExit(f"{path} exists: delete it, or move it out of `results/`.")
+        raise SystemExit(
+            f"{path} exists: a run never overwrites a file. Move it to a subfolder of "
+            "`results/`, where its cost still counts in the cap."
+        )
     language_model = synalinks.LanguageModel(model=model)
     program = await task.build_decision_program(language_model)
     x_test, y_test = task.test_data()

@@ -64,6 +64,18 @@ class RunRlmTest(testing.TestCase):
 
         await self._refused("rlm_b25_n64_s0.json exists", KEY, results)
 
+    async def test_a_trajectory_or_a_network_is_never_overwritten(self):
+        for folder in ("trajectories", "networks"):
+            with self.subTest(folder):
+                results = Path(self.get_temp_dir())
+                path = results / folder / "rlm_b25_n64_s0.json"
+                path.parent.mkdir()
+                path.write_text("[]")
+
+                await self._refused("rlm_b25_n64_s0.json exists", KEY, results)
+
+                self.assertEqual(path.read_text(), "[]")
+
     async def test_a_run_whose_language_model_never_answers_writes_nothing(self):
         results = Path(self.get_temp_dir())
         with (
