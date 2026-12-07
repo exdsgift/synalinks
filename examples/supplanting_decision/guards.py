@@ -30,10 +30,12 @@ def check_api_key(model):
 
 
 def recorded_cost(results):
-    """The cost that the result files of `results` record. The files of its
-    subfolders (trajectories, networks) are not results, and a result of a
-    condition that uses no language model records no cost."""
-    return sum(json.loads(f.read_text()).get("cost", 0) for f in results.glob("*.json"))
+    """The cost that the result files of `results` record, and those of the runs it
+    excluded from the report: their money is spent. The files of the other subfolders
+    (trajectories, networks) are not results, and a result of a condition that uses
+    no language model records no cost."""
+    files = [*results.glob("*.json"), *(results / "excluded").glob("*.json")]
+    return sum(json.loads(f.read_text()).get("cost", 0) for f in files)
 
 
 def check_cap(results, projected_cost, cap_usd):

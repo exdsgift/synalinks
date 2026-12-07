@@ -120,6 +120,22 @@ class ReportTest(testing.TestCase):
         for name in ("crossover.png", "summary.md"):
             self.assertGreater((results / name).stat().st_size, 0)
 
+    def test_an_excluded_run_counts_in_no_condition(self):
+        # Its seed would be a fourth one, and its accuracy would flip the verdict.
+        results = self._results(**CRITERION_RUNS)
+        (results / "excluded" / "trajectories").mkdir(parents=True)
+        run = {"seed": 3, "n": 64, "test_accuracy": 0.0, "test_balanced_accuracy": 0.0}
+        (results / "excluded" / "rlm_b25_n64_s3.json").write_text(json.dumps(run))
+        (results / "excluded" / "trajectories" / "rlm_b25_n64_s3.json").write_text(
+            json.dumps([{"tool_calls": [tool_call("from sklearn import datasets")]}])
+        )
+
+        text = self._report(results)
+
+        self.assertIn("**Met.**", text)
+        self.assertIn("| WSP, budget 25, N = 64 | 3 |", text)
+        self.assertNotIn("rlm_b25_n64_s3", text)
+
     def test_a_condition_shows_its_accuracy_balanced_accuracy_and_per_seed_scores(self):
         text = self._report(rlm_b25_n64=[0.5, 0.6, 0.7], decision=[0.9])
 
