@@ -18,18 +18,18 @@ The experiment asks whether those evaluations help, on a two-ring classification
 
 | Condition | Seeds | Mean ± std | Per seed |
 | --- | --- | --- | --- |
-| LM, budget 0 | 3 | 0.513 ± 0.015 | s0 0.511, s1 0.529, s2 0.500 |
-| LM, budget 10 | 3 | 0.534 ± 0.073 | s0 0.492, s1 0.619, s2 0.492 |
-| LM, budget 25 | 3 | 0.661 ± 0.100 | s0 0.775, s1 0.589, s2 0.620 |
+| LM, budget 0 | 3 | 0.504 ± 0.006 | s0 0.511, s1 0.500, s2 0.500 |
+| LM, budget 10 | 3 | 0.523 ± 0.000 | s0 0.523, s1 0.523, s2 0.523 |
+| LM, budget 25 | 3 | 0.717 ± 0.043 | s0 0.743, s1 0.667, s2 0.740 |
 | Random search, budget 10 | 3 | 0.530 ± 0.042 | s0 0.513, s1 0.578, s2 0.500 |
 | Random search, budget 25 | 3 | 0.537 ± 0.039 | s0 0.533, s1 0.578, s2 0.500 |
 | Backprop | 3 | 0.970 ± 0.002 | s0 0.972, s1 0.970, s2 0.969 |
 
 The success criterion was fixed before the runs, and it is **met**:
-- budget 25 is +0.148 above budget 0, where at least +0.10 was required;
-- budget 25 is +0.124 above random search with 25 evaluations.
+- budget 25 is +0.213 above budget 0, where at least +0.10 was required;
+- budget 25 is +0.180 above random search with 25 evaluations.
 
-The 9 LM runs cost $1.32. The setup, the agent's exact instructions, the manual review
+The 9 LM runs cost $1.47. The setup, the agent's exact instructions, the manual review
 of its code, the limits and the commands to rerun every condition are in
 [`examples/weight_space_programming/README.md`](examples/weight_space_programming/README.md).
 
@@ -45,7 +45,8 @@ of its code, the limits and the commands to rerun every condition are in
 - [exdsgift/synalinks#1](https://github.com/exdsgift/synalinks/pull/1): the design,
   `docs/designs/weight_space_programming.md`;
 - [exdsgift/synalinks#2](https://github.com/exdsgift/synalinks/pull/2): operational
-  metrics that count the compiled optimizer's language models;
+  metrics that count the compiled optimizer's language models. Upstream `main` now
+  counts them too, and the merge of upstream kept its version;
 - the branch `feat/neural-network`:
   - `synalinks/src/modules/neural_networks/`: `NeuralNetwork`, the Keras adapter and
     their tests;

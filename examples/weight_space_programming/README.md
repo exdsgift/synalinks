@@ -140,16 +140,16 @@ copies (Net2Net).
 
 ## Results
 
-Every condition ran on commit `c86e09b8`, 3 seeds each. The files are in
+Every condition ran on commit `467e1e43`, 3 seeds each. The files are in
 [`results/`](results/): one JSON per run, the agent's messages in
 `results/trajectories/`, and [`results/summary.md`](results/summary.md), which
 `report.py` writes.
 
 | Condition | Seeds | Mean ± std | Per seed |
 | --- | --- | --- | --- |
-| LM, budget 0 | 3 | 0.513 ± 0.015 | s0 0.511, s1 0.529, s2 0.500 |
-| LM, budget 10 | 3 | 0.534 ± 0.073 | s0 0.492, s1 0.619, s2 0.492 |
-| LM, budget 25 | 3 | 0.661 ± 0.100 | s0 0.775, s1 0.589, s2 0.620 |
+| LM, budget 0 | 3 | 0.504 ± 0.006 | s0 0.511, s1 0.500, s2 0.500 |
+| LM, budget 10 | 3 | 0.523 ± 0.000 | s0 0.523, s1 0.523, s2 0.523 |
+| LM, budget 25 | 3 | 0.717 ± 0.043 | s0 0.743, s1 0.667, s2 0.740 |
 | Random search, budget 10 | 3 | 0.530 ± 0.042 | s0 0.513, s1 0.578, s2 0.500 |
 | Random search, budget 25 | 3 | 0.537 ± 0.039 | s0 0.533, s1 0.578, s2 0.500 |
 | Backprop | 3 | 0.970 ± 0.002 | s0 0.972, s1 0.970, s2 0.969 |
@@ -158,8 +158,12 @@ The standard deviation is the sample one (ddof = 1). Backprop chose a learning r
 3e-3 for every seed.
 
 **Verdict: met.**
-- Budget 25 minus budget 0: **+0.148**, against the ≥ +0.10 required.
-- Budget 25 minus random search 25: **+0.124**, against the > 0 required.
+- Budget 25 minus budget 0: **+0.213**, against the ≥ +0.10 required.
+- Budget 25 minus random search 25: **+0.180**, against the > 0 required.
+
+A first full set, run before upstream `main` was merged into this branch, met the
+criterion too: +0.148 and +0.124. The merge changed the trainer and the format of the
+agent's messages, so every condition was run again on the merged code.
 
 ![Test accuracy by condition](results/accuracy.png)
 
@@ -167,61 +171,56 @@ The standard deviation is the sample one (ddof = 1). Backprop chose a learning r
 
 | Condition | Seed | Cost (USD) | Total tokens | Wall (s) |
 | --- | --- | --- | --- | --- |
-| LM, budget 0 | s0 | 0.0564 | 7,098 | 36 |
-| LM, budget 0 | s1 | 0.0710 | 7,578 | 47 |
-| LM, budget 0 | s2 | 0.0918 | 8,393 | 60 |
-| LM, budget 10 | s0 | 0.3445 | 32,255 | 223 |
-| LM, budget 10 | s1 | 0.1636 | 30,290 | 117 |
-| LM, budget 10 | s2 | 0.0966 | 17,603 | 53 |
-| LM, budget 25 | s0 | 0.1398 | 23,921 | 85 |
-| LM, budget 25 | s1 | 0.1664 | 32,356 | 91 |
-| LM, budget 25 | s2 | 0.1851 | 29,265 | 101 |
+| LM, budget 0 | s0 | 0.1260 | 18,830 | 95 |
+| LM, budget 0 | s1 | 0.1404 | 14,778 | 112 |
+| LM, budget 0 | s2 | 0.0779 | 8,574 | 69 |
+| LM, budget 10 | s0 | 0.1395 | 19,918 | 91 |
+| LM, budget 10 | s1 | 0.2100 | 40,353 | 149 |
+| LM, budget 10 | s2 | 0.1235 | 24,581 | 88 |
+| LM, budget 25 | s0 | 0.2010 | 24,538 | 153 |
+| LM, budget 25 | s1 | 0.2629 | 37,926 | 203 |
+| LM, budget 25 | s2 | 0.1916 | 28,708 | 147 |
 
-The 9 runs cost $1.32. The cap for the whole experiment was €30, which is $32.40 at
-the ECB reference rate of 1.0801 USD per EUR. The pilot and development runs cost
-$0.58 more, so these runs used `--cap-usd 31.80`.
+The 9 runs cost $1.47. The cap for the whole experiment was €30, which is $32.40 at
+the ECB reference rate of 1.0801 USD per EUR. The pilot, the development runs and the
+first full set cost $1.90 more, so these runs used `--cap-usd 30.48`.
 
 ![Cost per LM run](results/cost.png)
 
 ### What the agent did
 
-- **Budget 0.** The agent cannot score anything. In two runs it kept the starting
-  network, and in the third it submitted a guess. All three end near chance.
-- **Budgets 10 and 25.** The agent probes the task with batches of hand-written
-  hypotheses. Each one is a small network whose units it set up itself:
-  - linear rules on the sign of `x0`, `x1`, `x0 + x1` and `x0 − x1`;
+- **Budget 0.** The agent cannot score anything. Seed 0 swapped the two outputs of the
+  starting network, seed 1 wrote a constant classifier, and seed 2 kept the starting
+  network. All three end at chance.
+- **Budgets 10 and 25.** The agent ignores the starting weights and probes the task
+  with batches of hand-written hypotheses. Each one is a small network whose units it
+  set up itself:
   - constant classifiers;
-  - then shapes built from ReLU pairs: a diamond `|x0| + |x1| < t`, a square, a V.
+  - linear rules on the sign of `x0`, `x1`, `x0 + x1` and `x0 − x1`, then on thresholds;
+  - shapes built from ReLU pairs: a diamond `|x0| + |x1| < t`, a square, an octagon, a
+    corner.
 
   It reads `reward` and `reward_by_class` and moves to the next batch.
-- **Best result.** Budget 25, seed 0, reached 0.775 with "outside a square of
-  half-width 0.8". It found that shape with its last evaluation, so no budget was left
-  to tune the threshold.
-- **Seed 1** never tried a closed shape around the origin.
+- **Budget 10.** All three seeds spend the budget on the same first probes and submit
+  the same rule, `x0 − x1 > 0` for `"b"`, which scored 0.545 on the training batch. That
+  is why the three seeds score the same 0.523.
+- **Budget 25.**
+  - Seed 0 reached 0.743. Its probes scored `x0 < −1` for `"b"` at 0.675 and `x0 > 1`
+    for `"b"` at 0.58. After its last evaluation it combined the two into "`"b"` when
+    `x0 < −1` or `x0 > 1`" and submitted that rule without scoring it.
+  - Seed 2 reached 0.740 with a corner: `"b"` when
+    `relu(−x0 − 0.5) + relu(−x1 − 0.5) > 1`.
+  - Seed 1 reached 0.667 with "outside a square of half-width 0.75".
 
-Every weight comes from rules the agent wrote, so the networks can be read: each is a
-handful of half-planes and a threshold.
+No run found the ring itself. Every weight comes from rules the agent wrote, so the
+networks can be read: each is a handful of half-planes and a threshold.
 
 ### Snippets flagged for manual review
 
 `report.py` flags any snippet that contains `grad`, `lstsq`, `optimize`, `fit(` or
-`epoch`. It flagged one. Budget 10, seed 0, snippet 4 fits a direction by least squares
-to four reward margins of its own linear probes:
-
-```python
-import numpy as np
-A=np.array([[-1,0],[0,-1],[-1,-1],[1,-1]],float)
-y=np.array([.06,.09,.13,.09])
-print(np.linalg.lstsq(A,y,rcond=None)[0])
-# v for b if v.x>0
-```
-
-That breaks the instruction against least-squares fitting. The agent printed the result
-and did not use it: the next snippet submits `sum_neg`, a linear rule it wrote by hand
-earlier, which scored 0.492. The run stays in the table as it came out.
-
-The unflagged snippets of budget 25, seeds 0 and 1, were also read by hand. They hold
-only hand-written hypotheses and their evaluation.
+`epoch`. It flagged none. All 40 snippets were also searched for `linalg`, `polyfit`,
+`scipy`, `sklearn` and `minimize`, with no match. The snippets of budget 25 were read
+by hand: they hold only hand-written hypotheses and their evaluation.
 
 ### Limits
 
@@ -230,7 +229,8 @@ only hand-written hypotheses and their evaluation.
   larger networks.
 - **The random search is a weak baseline.** It perturbs the starting weights and barely
   moves in 25 tries. A stronger black-box search was not measured.
-- **Three seeds are few**, and the spread at budget 25 is large (± 0.100).
+- **Three seeds are few.** The first full set gave 0.661 ± 0.100 at budget 25, this one
+  0.717 ± 0.043.
 - **Budget 10 is no better than random search.**
 - **Backprop is far ahead** (0.970). The case for this method is a reward without
   gradients, very few evaluations, or a network that has to be readable, not accuracy.
@@ -279,8 +279,8 @@ uv run python report.py
 `report.py` writes `results/summary.md`, `results/accuracy.png` and `results/cost.png`.
 
 The baselines repeat their numbers exactly. The LM runs do not, because the model
-samples at its default temperature: a rerun of budget 0, seed 0, scored 0.500 where the
-committed run scored 0.511.
+samples at its default temperature: the first full set scored 0.661 ± 0.100 at budget 25,
+where the committed set scores 0.717 ± 0.043.
 
 The tests of these scripts run with `uv run pytest` from this folder.
 
