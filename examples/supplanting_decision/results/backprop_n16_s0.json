@@ -1,0 +1,13 @@
+{
+  "n": 16,
+  "seed": 0,
+  "learning_rate": 0.001,
+  "test_accuracy": 0.625,
+  "test_balanced_accuracy": 0.5,
+  "validation_accuracy": {
+    "0.001": 0.625,
+    "0.003": 0.625,
+    "0.01": 0.625
+  },
+  "wall_seconds": 8.484617450000314
+}
