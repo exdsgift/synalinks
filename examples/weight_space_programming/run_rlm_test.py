@@ -20,6 +20,23 @@ SNIPPETS = [  # propose the starting network, evaluate it, submit it
     "print(evaluate(c1))",
     "submit(result={'candidate_id': c1})",
 ]
+GROW = [  # propose the starting network with 3 hidden units instead, evaluate, submit
+    "import json, math",
+    "architecture = json.loads(inputs['architecture'])",
+    "layers = architecture['config']['layers']",
+    "layers[1]['config']['units'] = 3",
+    "layers[2]['build_config']['input_shape'] = [None, 3]",
+    "shapes = {'hidden/kernel': [2, 3], 'hidden/bias': [3]}",
+    "shapes |= {'output/kernel': [3, 2], 'output/bias': [2]}",
+    "weights = [",
+    "    {'path': r['path'], 'shape': s, 'values': [0.1] * math.prod(s)}",
+    "    for r in inputs['weights']",
+    "    for s in [shapes['/'.join(r['path'].split('/')[-2:])]]",
+    "]",
+    "c1 = propose(json.dumps(architecture), weights)['candidate_id']",
+    "print(evaluate(c1))",
+    "submit(result={'candidate_id': c1})",
+]
 COST_PER_CALL = 0.01
 EARLIER, OUTSIDE_USD = run_rlm.EARLIER, run_rlm.OUTSIDE_USD  # `setUp` replaces them
 
@@ -220,3 +237,18 @@ class RunRlmTest(testing.TestCase):
             (7, 7, [1, 2]),
         )
         self.assertTrue((results / "trajectories" / "rlm_h1_b25_s3.json").exists())
+
+    async def test_a_grown_network_is_recorded_with_its_own_size_not_the_start_one(self):
+        results = Path(self.get_temp_dir())
+        responses = [Response(r) for r in scripted_agent(["\n".join(GROW)])]
+        with (
+            mock.patch.dict(os.environ, KEY),
+            mock.patch("litellm.acompletion", side_effect=responses),
+        ):
+            await run_rlm.main(25, 0, "openrouter/test", 1.0, 30.0, results, hidden=1)
+
+        result = json.loads((results / "rlm_h1_b25_s0.json").read_text())
+        self.assertEqual(
+            (result["start_parameters"], result["parameters"], result["layer_widths"]),
+            (7, 17, [3, 2]),
+        )
