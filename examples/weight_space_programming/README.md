@@ -235,6 +235,58 @@ by hand: they hold only hand-written hypotheses and their evaluation.
 - **Backprop is far ahead** (0.970). The case for this method is a reward without
   gradients, very few evaluations, or a network that has to be readable, not accuracy.
 
+## Growth: a start too small to solve the task
+
+In all 9 committed LM runs of budgets 0, 10 and 25, every `propose` call put the agent's
+weights into the 2→8→2 architecture it was given. No run ever changed the architecture,
+so those runs say nothing about growing a network. Eight hidden units are enough for
+every rule the agent tried.
+
+This set starts from a network that cannot solve the task, so the agent has to grow it
+to score:
+
+```python
+keras.Sequential(
+    [
+        keras.Input((2,), name="features"),
+        keras.layers.Dense(1, activation="relu", name="hidden"),
+        keras.layers.Dense(2, name="output"),
+    ],
+    name="network",
+)
+```
+
+It has 7 parameters, and `max_params` stays 1,000. With one ReLU unit both logits depend
+on the input only through one projection `w·x + b`, so the network can only cut the
+plane with a line, and no line separates two concentric rings. The committed backprop
+runs on this start (`results/backprop_h1_s*.json`) are its ceiling. A one-off sweep of
+backprop over the hidden width (best of 5 initializations at 2 rates, chosen on the
+validation split; the script is not part of this example) gave these test accuracies:
+
+| Hidden units | 0 | 1 | 2 | 3 | 4 | 8 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Parameters | 6 | 7 | 12 | 17 | 22 | 42 |
+| Test accuracy | 0.519 | 0.632 | 0.757 | 0.958 | 0.962 | 0.967 |
+
+Three units are enough to reach the rings. The agent may reach them by any change of the
+architecture: widening the layer, adding a layer, or writing a new network. Nothing
+requires the change to preserve what the start computes (Net2Net), and the agent never
+uses the start's weights anyway.
+
+The conditions, 3 seeds each, all on this start (`--hidden 1`, which tags the result
+files `_h1`): the LM at budget 25, random search with 25 evaluations (which perturbs the
+weights and cannot change the architecture), and backprop. The criterion below was
+written in `report.py` and its test before any LM run of this set. The backprop and
+random search runs, which call no LM, ran first.
+
+**Growth criterion.** Over 3 seeds, on the 1-hidden-unit start:
+- the network kept at budget 25 has more parameters than the start in at least 2 seeds;
+- the mean test accuracy at budget 25 is at least the mean of backprop plus 0.10;
+- it is above the mean of random search with 25 evaluations.
+
+It is an extra criterion. The registered one above is unchanged, and `report.py` gives no
+growth verdict unless each of the three conditions has all 3 seeds.
+
 ## How the language model was used
 
 - **Final runs:** the optimizer calls `openai/gpt-5.5` through litellm, for every LM run
