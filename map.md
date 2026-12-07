@@ -35,6 +35,7 @@ Tickets 10-24 in [issues/](issues/), one file each, with **Lands in** (pull requ
 
 ## Decisions so far
 
+- [24: Experiment README and root README section](issues/24-experiment-readmes.md): both READMEs committed (`daccb634`); every rerun command checked as written.
 - [23: Full experiment runs](issues/23-full-experiment-runs.md): final set on `openai/gpt-5.5`, all conditions on commit `c86e09b8`; verdict Met (b25 0.661 vs b0 0.513 and random 0.537); one `lstsq` snippet breaks the rule without helping. Before it: the rename to `modules/neural_networks` (`080efd43`) and the `build_config` hint (`6bbac23b`).
 
 <!-- one line per resolved ticket -->
