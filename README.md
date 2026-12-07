@@ -33,6 +33,19 @@ The 9 LM runs cost $1.47. The setup, the agent's exact instructions, the manual 
 of its code, the limits and the commands to rerun every condition are in
 [`examples/weight_space_programming/README.md`](examples/weight_space_programming/README.md).
 
+**Departures from issue #390.** Six points of the issue are done differently, on
+purpose. The reasons are in the design's
+[deviations table](docs/designs/weight_space_programming.md#deviations-from-issue-390):
+
+| Issue #390 | This work | Why |
+| --- | --- | --- |
+| No restriction to a known-good layer set | Allowlists of layers, containers, dtype policies, initializers and activations | Keras safe mode refuses only bytecode lambdas, Keras has open advisories on other layers, and the agent's configs are rebuilt on the host |
+| `evaluate` returns the worst samples | It returns the mean reward and the mean reward per class | With binary labels, per-sample rewards would reveal the labels |
+| Best and worst training predictions are loaded into the sandbox | No labelled data in the sandbox | Otherwise the agent could fit the data and bypass the evaluation budget |
+| A missing weight path means "initialize this layer" | The weight paths must match the network exactly | Every weight is explicit: the agent initializes new layers itself, for example by Net2Net growth |
+| Keras as a hard dependency | The optional extra `synalinks[neural]` | Changing the keras-tuner integration was outside this work |
+| `KERAS_BACKEND` set when Synalinks is imported | Set just before the first Keras import, only if Keras is not loaded yet | Users who never build a network keep their own Keras backend |
+
 **How language models were used.**
 - **The LM the optimizer calls:** `openai/gpt-5.5` for the final runs, through litellm.
   One pilot run on `openrouter/anthropic/claude-haiku-5.5` measured the cost.
