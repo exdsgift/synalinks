@@ -6,7 +6,7 @@
 
 **Blocked by:** 19 (LM run script with the cost-cap check)
 
-**Status:** done (branch `claude/t22-report-8c6b7d`, commits `165d333a` and `689e4b3a`; reviewed by the master on 2026-12-07; not yet merged into `feat/neural-network`)
+**Status:** done (branch `claude/t22-report-8c6b7d`, commits `165d333a` and `689e4b3a`; reviewed by the master on 2026-12-07; merged into `feat/neural-network` at `8f765727`)
 
 - [x] Mean ± standard deviation (ddof = 1) and per-seed test accuracy per condition, cost per LM run, and the verdict as item 23 defines it
 - [x] The two plots of item 23
