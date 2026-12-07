@@ -120,6 +120,48 @@ def cost_table(runs):
     return table(header, rows)
 
 
+def rates_table(runs):
+    """The validation and test accuracy of every learning rate of each backprop run.
+
+    The best validation accuracy chooses the rate and a tie goes to the lowest, so a
+    run where several rates tie rests on a tie-break: the table shows what the other
+    rates would have scored. Runs written without the per-rate numbers are left out.
+    """
+    rows = []
+    for key, group in runs.items():
+        for run in group if key.startswith("backprop") else []:
+            if "test_scores" not in run:
+                continue
+            validation = run["validation_accuracy"]
+            tied = [
+                rate for rate, v in validation.items() if v == max(validation.values())
+            ]
+            rows.append(
+                [
+                    CONDITIONS[key],
+                    str(run["seed"]),
+                    f"{run['learning_rate']:g}",
+                    " / ".join(f"{v:.3f}" for v in validation.values()),
+                    " / ".join(
+                        f"{run['test_scores'][rate]['test_accuracy']:.3f}"
+                        for rate in validation
+                    ),
+                    f"tie between {', '.join(f'{float(r):g}' for r in tied)}"
+                    if len(tied) > 1
+                    else "no",
+                ]
+            )
+    header = [
+        "Condition",
+        "Seed",
+        "Chosen rate",
+        "Validation accuracy at 0.001 / 0.003 / 0.01",
+        "Test accuracy at 0.001 / 0.003 / 0.01",
+        "Tie on validation",
+    ]
+    return table(header, rows) if rows else ""
+
+
 def verdict(runs):
     """The text of the verdict on the success criterion."""
     needed = ("rlm_b25_n16", "backprop_n16", "rlm_b25_n64", "backprop_n64", "decision")
@@ -189,6 +231,13 @@ def review_section(trajectories):
 
 def summary(runs, trajectories):
     flagged = ", ".join(f"`{word}`" for word in FLAGGED)
+    rates = rates_table(runs)
+    rates = (
+        f"## Backprop learning rates\n\nThe best validation accuracy chooses the rate, "
+        f"and a tie goes to the lowest rate.\n\n{rates}\n\n"
+        if rates
+        else ""
+    )
     return f"""# Supplanting a Decision results
 
 ## Test accuracy
@@ -203,7 +252,7 @@ The standard deviation is the sample one (ddof = 1). The `Decision` ran once.
 
 {cost_table(runs)}
 
-## Verdict
+{rates}## Verdict
 
 Criterion: {CRITERION}.
 

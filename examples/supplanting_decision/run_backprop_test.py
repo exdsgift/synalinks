@@ -33,13 +33,18 @@ class RunBackpropTest(testing.TestCase):
         self.assertEqual(
             set(result),
             {"n", "seed", "learning_rate", "validation_accuracy", "wall_seconds"}
-            | {"test_accuracy", "test_balanced_accuracy"},
+            | {"test_accuracy", "test_balanced_accuracy", "test_scores"},
         )
         self.assertEqual((result["n"], result["seed"]), (369, 0))
         rates = result["validation_accuracy"]
         # `max` keeps the first of a tie: the lowest rate.
         best = max(rates, key=rates.get)
         self.assertEqual(float(best), result["learning_rate"])
+        # Every rate has its test scores beside its validation accuracy, and the result
+        # reports those of the chosen one.
+        self.assertEqual(set(result["test_scores"]), set(rates))
+        for score in ("test_accuracy", "test_balanced_accuracy"):
+            self.assertEqual(result["test_scores"][best][score], result[score])
         # The labels follow the features: the test set is 62.5% benign, and 185 rows
         # teach a network far more than that.
         self.assertGreater(result["test_accuracy"], 0.7)

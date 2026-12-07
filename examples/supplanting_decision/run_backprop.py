@@ -96,6 +96,7 @@ def main(n, seed, results=RESULTS):
         "learning_rate": best,
         **test_scores[best],
         "validation_accuracy": val_accuracy,
+        "test_scores": test_scores,  # every rate, to see what a tie-break chose
         "wall_seconds": time.perf_counter() - started,
     }
     guards.write_json(path, result)

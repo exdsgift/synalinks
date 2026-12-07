@@ -158,6 +158,48 @@ class ReportTest(testing.TestCase):
         self.assertIn("| WSP, budget 25, N = 64 | 0.00 | 0.4 | 0.0123 | 30 |", text)
         self.assertIn("| Backprop, N = 64 | 0.00 | n/a | 0.0000 | 30 |", text)
 
+    def test_the_learning_rates_of_backprop_show_which_choices_were_a_tie_break(self):
+        results = self._results(**CRITERION_RUNS)
+        val = {"0.001": 0.75, "0.003": 0.75, "0.01": 0.75}
+        runs = {
+            # Three rates tie on validation: the lowest wins, and the others differ.
+            "backprop_n16_s0": (val, 0.001, [0.66, 0.7, 0.9]),
+            # One rate wins on its own.
+            "backprop_n16_s1": ({**val, "0.01": 0.875}, 0.01, [0.6, 0.7, 0.8]),
+            # Two rates tie for the best.
+            "backprop_n16_s2": ({**val, "0.001": 0.5}, 0.003, [0.5, 0.7, 0.9]),
+        }
+        for name, (validation, rate, tests) in runs.items():
+            run = json.loads((results / f"{name}.json").read_text())
+            run["learning_rate"] = rate
+            run["validation_accuracy"] = validation
+            run["test_scores"] = {
+                lr: {"test_accuracy": t, "test_balanced_accuracy": t - 0.1}
+                for lr, t in zip(validation, tests)
+            }
+            (results / f"{name}.json").write_text(json.dumps(run))
+
+        text = self._report(results).split("## Backprop learning rates")[1]
+        text = text.split("## Verdict")[0]
+
+        self.assertIn(
+            "| Backprop, N = 16 | 0 | 0.001 | 0.750 / 0.750 / 0.750 "
+            "| 0.660 / 0.700 / 0.900 | tie between 0.001, 0.003, 0.01 |",
+            text,
+        )
+        self.assertIn(
+            "| Backprop, N = 16 | 1 | 0.01 | 0.750 / 0.750 / 0.875 "
+            "| 0.600 / 0.700 / 0.800 | no |",
+            text,
+        )
+        self.assertIn(
+            "| Backprop, N = 16 | 2 | 0.003 | 0.500 / 0.750 / 0.750 "
+            "| 0.500 / 0.700 / 0.900 | tie between 0.003, 0.01 |",
+            text,
+        )
+        # `backprop_n64` runs hold no rates: they add no row.
+        self.assertNotIn("N = 64", text)
+
     def test_flagged_snippets_are_listed_per_trajectory(self):
         results = self._results(**CRITERION_RUNS)
         (results / "trajectories").mkdir()
