@@ -6,7 +6,7 @@
 
 **Blocked by:** 16 (RLM agent search), 18 (Experiment task and random-search baseline)
 
-**Status:** done (branch `claude/t19-lm-run-script-0249ec`, commit `8af797d0`; reviewed by the master on 2026-12-07; not yet merged into `feat/neural-network`)
+**Status:** done (branch `claude/t19-lm-run-script-0249ec`, commit `8af797d0`; reviewed by the master on 2026-12-07; merged into `feat/neural-network` at `b4199060`)
 
 - [x] Arguments as in item 20; LM settings as in item 19
 - [x] The cap check sums the `cost` of the existing LM result files and refuses before training when that sum plus `--projected-cost` exceeds `--cap-usd`, with one runnable check on temporary result files

@@ -6,7 +6,7 @@
 
 **Blocked by:** 18 (Experiment task and random-search baseline)
 
-**Status:** done (branch `claude/t21-backprop-ab7e7f`, commit `bc33bd40`; reviewed by the master on 2026-12-07; not yet merged into `feat/neural-network`)
+**Status:** done (branch `claude/t21-backprop-ab7e7f`, commit `bc33bd40`; reviewed by the master on 2026-12-07; merged into `feat/neural-network` at `b4199060`)
 
 - [x] Runs in its own process with the JAX backend, trains as item 22 describes, keeps the learning rate with the best validation accuracy, and writes its result file
 - [x] `--seed 0` runs end to end locally
