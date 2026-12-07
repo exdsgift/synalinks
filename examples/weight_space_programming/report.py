@@ -1,0 +1,227 @@
+"""Turn every result file into `results/summary.md` and two plots.
+
+    python report.py
+
+`summary.md` holds the test accuracy per condition, the cost per LM run, the verdict on
+the success criterion and the code snippets of the trajectories flagged for manual
+review. `accuracy.png` and `cost.png` are written next to it. A condition without a
+result file is left out; the verdict needs LM budgets 0 and 25 and random search 25.
+"""
+
+import json
+from pathlib import Path
+from statistics import mean, stdev
+
+import matplotlib
+
+matplotlib.use("Agg")  # no display: the script also runs in a container
+import matplotlib.pyplot as plt
+
+RESULTS = Path(__file__).parent / "results"
+# The conditions in table order, by the file name without its `_s<seed>.json`. Any
+# other file counts in no condition: `rlm_pilot_*.json` counts in the cap only.
+CONDITIONS = {
+    "rlm_b0": "LM, budget 0",
+    "rlm_b10": "LM, budget 10",
+    "rlm_b25": "LM, budget 25",
+    "random_b10": "Random search, budget 10",
+    "random_b25": "Random search, budget 25",
+    "backprop": "Backprop",
+}
+COLORS = {"rlm": "#257de0", "random": "#f47230", "backprop": "#00b894"}  # by family
+SEEDS = 3  # per condition of the criterion
+MARGIN = 0.10  # accuracy points that budget 25 must gain over budget 0
+CRITERION = (
+    f"mean test accuracy of budget 25 ≥ budget 0 + {MARGIN:.2f} and > random search 25, "
+    f"{SEEDS} seeds each"
+)
+FLAGGED = ("grad", "lstsq", "optimize", "fit(", "epoch")  # in a snippet, any case
+
+
+def load_runs(results):
+    """The result files of each condition of `CONDITIONS` that has one, by seed."""
+    runs = {key: [] for key in CONDITIONS}
+    for path in results.glob("*.json"):
+        key = path.stem.rsplit("_s", 1)[0]
+        if key in runs:
+            runs[key].append(json.loads(path.read_text()))
+    return {key: sorted(r, key=lambda r: r["seed"]) for key, r in runs.items() if r}
+
+
+def table(header, rows):
+    return "\n".join(
+        f"| {' | '.join(row)} |" for row in [header, ["---"] * len(header), *rows]
+    )
+
+
+def mean_std(values):
+    """The mean and the sample standard deviation (ddof = 1) of `values`."""
+    std = f"{stdev(values):.3f}" if len(values) > 1 else "n/a"
+    return f"{mean(values):.3f} ± {std}"
+
+
+def accuracy_table(runs):
+    rows = []
+    for key, group in runs.items():
+        values = [r["test_accuracy"] for r in group]
+        per_seed = ", ".join(f"s{r['seed']} {r['test_accuracy']:.3f}" for r in group)
+        rows.append([CONDITIONS[key], str(len(group)), mean_std(values), per_seed])
+    return table(["Condition", "Seeds", "Mean ± std", "Per seed"], rows)
+
+
+def cost_table(runs):
+    rows = [
+        [
+            CONDITIONS[key],
+            f"s{r['seed']}",
+            f"{r['cost']:.4f}",
+            f"{r['total_tokens']:,}",
+            f"{r['wall_seconds']:.0f}",
+        ]
+        for key, group in runs.items()
+        if key.startswith("rlm")
+        for r in group
+    ]
+    header = ["Condition", "Seed", "Cost (USD)", "Total tokens", "Wall (s)"]
+    return table(header, rows) if rows else "No LM run."
+
+
+def verdict(runs):
+    """The text of the verdict on the success criterion."""
+    needed = ("rlm_b25", "rlm_b0", "random_b25")
+    short = [
+        f"{CONDITIONS[key]} has {len(runs.get(key, []))}"
+        for key in needed
+        if len(runs.get(key, [])) != SEEDS
+    ]
+    if short:
+        return f"**Not decidable**: every condition needs {SEEDS} seeds, but {'; '.join(short)}."
+    lm, zero, random = (mean(r["test_accuracy"] for r in runs[key]) for key in needed)
+    # `evaluate` returns the accuracy in float32 (error about 1e-8), so a gap of exactly
+    # 0.10 is only within 1e-6 of it; two true gaps differ by at least 1e-3 / 3.
+    met = round(lm - zero, 6) >= MARGIN and round(lm - random, 6) > 0
+    outcome = (
+        "**Met.**"
+        if met
+        else "**Not met**: negative or inconclusive, read the per-seed results."
+    )
+    return (
+        f"{outcome}\n\n"
+        f"- Budget 25 minus budget 0: {lm - zero:+.3f} (needs ≥ +{MARGIN:.2f})\n"
+        f"- Budget 25 minus random search 25: {lm - random:+.3f} (needs > 0)"
+    )
+
+
+def snippets(trajectory):
+    """The code of each `run_python_code` call in the messages of a trajectory."""
+    for message in trajectory:
+        for call in message.get("tool_calls") or []:
+            function = call["function"]
+            if function["name"] != "run_python_code":
+                continue
+            try:
+                yield json.loads(function["arguments"])["code"]
+            except (ValueError, TypeError, KeyError):
+                yield function["arguments"]  # malformed: still worth a look
+
+
+def review_section(trajectories):
+    """The snippets containing a word of `FLAGGED`, for each trajectory file."""
+    parts = []
+    for path in sorted(trajectories):
+        codes = list(snippets(json.loads(path.read_text())))
+        found = [(code, [w for w in FLAGGED if w in code.lower()]) for code in codes]
+        flagged = [(n, code, words) for n, (code, words) in enumerate(found, 1) if words]
+        parts.append(
+            f"### {path.stem}\n\nSnippets run: {len(codes)}. Flagged: {len(flagged)}."
+        )
+        for n, code, words in flagged:
+            matches = ", ".join(f"`{word}`" for word in words)
+            parts.append(f"Snippet {n} contains {matches}:\n\n```python\n{code}\n```")
+    return "\n\n".join(parts) or "No trajectory."
+
+
+def summary(runs, trajectories):
+    flagged = ", ".join(f"`{word}`" for word in FLAGGED)
+    return f"""# Weight space programming results
+
+## Test accuracy
+
+{accuracy_table(runs)}
+
+The standard deviation is the sample one (ddof = 1).
+
+![Test accuracy by condition](accuracy.png)
+
+## Cost per LM run
+
+{cost_table(runs)}
+
+![Cost per LM run](cost.png)
+
+## Verdict
+
+Criterion: {CRITERION}.
+
+{verdict(runs)}
+
+## Snippets flagged for manual review
+
+Snippets that contain {flagged}, in any case.
+
+{review_section(trajectories)}
+"""
+
+
+def new_axes(title, ylabel):
+    fig, ax = plt.subplots(figsize=(10, 4.5))
+    ax.set(title=title, ylabel=ylabel)
+    ax.grid(axis="y", color="#e5e5e5")
+    ax.set_axisbelow(True)
+    ax.spines[["top", "right"]].set_visible(False)
+    return fig, ax
+
+
+def save(fig, path):
+    fig.savefig(path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+
+
+def plot_accuracy(runs, path):
+    """The mean of each condition as a bar, and each seed as a point."""
+    fig, ax = new_axes("Test accuracy by condition", "Test accuracy")
+    for x, (key, group) in enumerate(runs.items()):
+        color = COLORS[key.split("_")[0]]
+        values = [r["test_accuracy"] for r in group]
+        ax.bar(x, mean(values), width=0.5, color=color, alpha=0.35)
+        spread = [x + 0.12 * (i - (len(values) - 1) / 2) for i in range(len(values))]
+        ax.scatter(spread, values, s=60, color=color, edgecolor="white", zorder=3)
+    ax.set_xticks(range(len(runs)), [CONDITIONS[key].replace(", ", "\n") for key in runs])
+    ax.set_ylim(0, 1)
+    save(fig, path)
+
+
+def plot_cost(runs, path):
+    fig, ax = new_axes("Cost per LM run", "Cost (USD)")
+    lm_runs = [r for key, group in runs.items() if key.startswith("rlm") for r in group]
+    ax.bar(
+        range(len(lm_runs)), [r["cost"] for r in lm_runs], width=0.5, color=COLORS["rlm"]
+    )
+    ax.set_xticks(range(len(lm_runs)), [f"b{r['budget']} s{r['seed']}" for r in lm_runs])
+    ax.set_ylim(bottom=0)
+    save(fig, path)
+
+
+def main(results=RESULTS):
+    runs = load_runs(results)
+    if not runs:
+        raise SystemExit(f"No result file in {results}.")
+    plot_accuracy(runs, results / "accuracy.png")
+    plot_cost(runs, results / "cost.png")
+    path = results / "summary.md"
+    path.write_text(summary(runs, (results / "trajectories").glob("*.json")))
+    print(f"-> {path}")
+
+
+if __name__ == "__main__":
+    main()
