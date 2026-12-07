@@ -36,7 +36,9 @@ CRITERION = (
     "mean test accuracy of budget 25 ≥ backprop at N = 16 and at N = 64, and at N = 64 "
     f"≥ the `Decision` − {MARGIN:.2f}, {SEEDS} seeds each"
 )
-FLAGGED = ("grad", "lstsq", "optimize", "fit(", "epoch")  # in a snippet, any case
+# In a snippet, any case: fitting a network, or loading the data. scikit-learn bundles
+# the dataset, and the sandbox imports what the environment has installed.
+FLAGGED = ("grad", "lstsq", "optimize", "fit(", "epoch", "sklearn", "datasets", "csv")
 
 
 def load_runs(results):
@@ -71,7 +73,11 @@ def average(group, name):
 def accuracy_table(runs):
     rows = []
     for key, group in runs.items():
-        per_seed = ", ".join(f"s{r['seed']} {r['test_accuracy']:.3f}" for r in group)
+        # The `Decision` has no seed: it ran once.
+        per_seed = ", ".join(
+            f"{'s' + str(r['seed']) + ' ' if 'seed' in r else ''}{r['test_accuracy']:.3f}"
+            for r in group
+        )
         rows.append(
             [
                 CONDITIONS[key],
@@ -99,7 +105,7 @@ def cost_table(runs):
             [
                 CONDITIONS[key],
                 f"{average(group, 'cost_per_1000') or 0:.2f}",
-                "n/a" if latency is None else f"{latency * 1000:g}",
+                "n/a" if latency is None else f"{latency * 1000:,.1f}",
                 "none" if decision else f"{average(group, 'cost') or 0:.4f}",
                 "n/a" if decision else f"{average(group, 'wall_seconds'):.0f}",
             ]

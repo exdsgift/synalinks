@@ -43,7 +43,8 @@ class ReportTest(testing.TestCase):
                     run["n"] = int(key.rsplit("_n", 1)[1])
                 if key.startswith("rlm"):
                     run |= {"cost": 0.0123, "seconds_per_prediction": 0.0004}
-                if key == "decision":
+                if key == "decision":  # one pass: `run_decision.py` writes no seed
+                    del run["seed"]
                     run |= {"cost_per_1000": 7.5, "seconds_per_prediction": 4.2}
                     name = "decision"
                 else:
@@ -129,7 +130,7 @@ class ReportTest(testing.TestCase):
             text,
         )
         self.assertIn(
-            "| Decision, zero-shot | 1 | 0.900 ± n/a | 0.800 ± n/a | s0 0.900 |", text
+            "| Decision, zero-shot | 1 | 0.900 ± n/a | 0.800 ± n/a | 0.900 |", text
         )
 
     def test_the_cost_table_shows_the_price_of_a_prediction_and_of_the_training(self):
@@ -137,7 +138,7 @@ class ReportTest(testing.TestCase):
 
         # 7.5 dollars per 1,000 predictions, 4.2 s each; the network 0.4 ms for free,
         # and 0.0123 dollars and 30 s of training.
-        self.assertIn("| Decision, zero-shot | 7.50 | 4200 | none | n/a |", text)
+        self.assertIn("| Decision, zero-shot | 7.50 | 4,200.0 | none | n/a |", text)
         self.assertIn("| WSP, budget 25, N = 64 | 0.00 | 0.4 | 0.0123 | 30 |", text)
         self.assertIn("| Backprop, N = 64 | 0.00 | n/a | 0.0000 | 30 |", text)
 
@@ -152,6 +153,7 @@ class ReportTest(testing.TestCase):
                 "tool_calls": [
                     tool_call("w = np.zeros(8)"),
                     tool_call("w = np.linalg.lstsq(a, b)[0]"),
+                    tool_call("from sklearn.datasets import load_breast_cancer"),
                     tool_call("grad = 1", name="another_tool"),
                 ],
             },
@@ -162,9 +164,11 @@ class ReportTest(testing.TestCase):
 
         review = self._report(results).split("## Snippets flagged for manual review")[1]
 
-        self.assertIn("### rlm_b25_n16_s0\n\nSnippets run: 2. Flagged: 1.", review)
+        self.assertIn("### rlm_b25_n16_s0\n\nSnippets run: 3. Flagged: 2.", review)
         self.assertIn("Snippet 2 contains `lstsq`:", review)
         self.assertIn("np.linalg.lstsq(a, b)[0]", review)
+        # The data is bundled with scikit-learn: an agent that loads it sees the test set.
+        self.assertIn("Snippet 3 contains `sklearn`, `datasets`:", review)
         # Not code of `run_python_code`, or without a flagged word.
         for ignored in ("w = np.zeros(8)", "grad = 1", "call grad"):
             self.assertNotIn(ignored, review)
