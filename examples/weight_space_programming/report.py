@@ -3,9 +3,12 @@
     python report.py
 
 `summary.md` holds the test accuracy per condition, the cost per LM run, the verdict on
-the success criterion and the code snippets of the trajectories flagged for manual
+the registered success criterion, the size of the networks the LM runs kept, the verdict
+on the growth criterion and the code snippets of the trajectories flagged for manual
 review. `accuracy.png` and `cost.png` are written next to it. A condition without a
-result file is left out; the verdict needs LM budgets 0 and 25 and random search 25.
+result file is left out; the registered verdict needs LM budgets 0 and 25 and random
+search 25, and the growth verdict needs the LM at budget 25, random search 25 and
+backprop on the 1-hidden-unit start.
 """
 
 import json
@@ -42,8 +45,8 @@ COLORS = {"rlm": "#257de0", "random": "#f47230", "backprop": "#00b894"}  # by fa
 SEEDS = 3  # per condition of the criterion
 MARGIN = 0.10  # accuracy points that budget 25 must gain over budget 0
 CRITERION = (
-    f"mean test accuracy of budget 25 ≥ budget 0 + {MARGIN:.2f} and > random search 25, "
-    f"{SEEDS} seeds each"
+    f"mean test accuracy of budget 25 ≥ budget 0 + {MARGIN:.2f} and "
+    f"> random search 25, {SEEDS} seeds each"
 )
 GREW = 2  # seeds of the growth criterion whose kept network has more parameters
 GROWTH_CRITERION = (
@@ -102,34 +105,44 @@ def cost_table(runs):
     return table(header, rows) if rows else "No LM run."
 
 
-def verdict(runs):
-    """The text of the verdict on the success criterion."""
-    needed = ("rlm_b25", "rlm_b0", "random_b25")
+def undecided(runs, needed):
+    """The verdict of a criterion whose `needed` conditions lack seeds, else `None`."""
     short = [
         f"{CONDITIONS[key]} has {len(runs.get(key, []))}"
         for key in needed
         if len(runs.get(key, [])) != SEEDS
     ]
     if short:
-        return f"**Not decidable**: every condition needs {SEEDS} seeds, but {'; '.join(short)}."
+        return (
+            f"**Not decidable**: every condition needs {SEEDS} seeds, "
+            f"but {'; '.join(short)}."
+        )
+
+
+def outcome(met):
+    if met:
+        return "**Met.**"
+    return "**Not met**: negative or inconclusive, read the per-seed results."
+
+
+def verdict(runs):
+    """The text of the verdict on the success criterion."""
+    needed = ("rlm_b25", "rlm_b0", "random_b25")
+    if (text := undecided(runs, needed)) is not None:
+        return text
     lm, zero, random = (mean(r["test_accuracy"] for r in runs[key]) for key in needed)
     # `evaluate` returns the accuracy in float32 (error about 1e-8), so a gap of exactly
     # 0.10 is only within 1e-6 of it; two true gaps differ by at least 1e-3 / 3.
     met = round(lm - zero, 6) >= MARGIN and round(lm - random, 6) > 0
-    outcome = (
-        "**Met.**"
-        if met
-        else "**Not met**: negative or inconclusive, read the per-seed results."
-    )
     return (
-        f"{outcome}\n\n"
+        f"{outcome(met)}\n\n"
         f"- Budget 25 minus budget 0: {lm - zero:+.3f} (needs ≥ +{MARGIN:.2f})\n"
         f"- Budget 25 minus random search 25: {lm - random:+.3f} (needs > 0)"
     )
 
 
 def size_table(runs):
-    """The layer widths and the parameters, start and kept, of each run that records them."""
+    """The layer widths and parameters, start and kept, of each run that records them."""
     rows = [
         [
             CONDITIONS[key],
@@ -148,23 +161,13 @@ def size_table(runs):
 def growth_verdict(runs):
     """The text of the verdict on the growth criterion."""
     needed = ("rlm_h1_b25", "random_h1_b25", "backprop_h1")
-    short = [
-        f"{CONDITIONS[key]} has {len(runs.get(key, []))}"
-        for key in needed
-        if len(runs.get(key, [])) != SEEDS
-    ]
-    if short:
-        return f"**Not decidable**: every condition needs {SEEDS} seeds, but {'; '.join(short)}."
+    if (text := undecided(runs, needed)) is not None:
+        return text
     lm, random, backprop = (mean(r["test_accuracy"] for r in runs[key]) for key in needed)
     grew = sum(r["parameters"] > r["start_parameters"] for r in runs["rlm_h1_b25"])
     met = grew >= GREW and round(lm - backprop, 6) >= MARGIN and round(lm - random, 6) > 0
-    outcome = (
-        "**Met.**"
-        if met
-        else "**Not met**: negative or inconclusive, read the per-seed results."
-    )
     return (
-        f"{outcome}\n\n"
+        f"{outcome(met)}\n\n"
         f"- Grew in {grew} of {SEEDS} seeds (needs ≥ {GREW})\n"
         f"- Budget 25 minus backprop: {lm - backprop:+.3f} (needs ≥ +{MARGIN:.2f})\n"
         f"- Budget 25 minus random search 25: {lm - random:+.3f} (needs > 0)"
@@ -177,9 +180,8 @@ def growth_sections(runs):
     if (sizes := size_table(runs)) is not None:
         sections.append(f"## Network size\n\n{sizes}")
     if any("_h1" in key for key in runs):
-        sections.append(
-            f"## Growth verdict\n\nCriterion: {GROWTH_CRITERION}.\n\n{growth_verdict(runs)}"
-        )
+        criterion = f"Criterion: {GROWTH_CRITERION}."
+        sections.append(f"## Growth verdict\n\n{criterion}\n\n{growth_verdict(runs)}")
     return "".join(f"{section}\n\n" for section in sections)
 
 

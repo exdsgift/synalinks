@@ -36,7 +36,7 @@ class ReportTest(testing.TestCase):
         """A results folder with one file per seed, like `rlm_b25=[0.8, 0.7, 0.9]`.
 
         A run on the 1-hidden-unit start (`_h1_` in its key) also records its size: the
-        start has 7 parameters, and `parameters` gives the one of each seed's kept network.
+        start has 7 parameters, and `parameters` gives those of each seed's kept network.
         """
         results = Path(self.get_temp_dir())
         for key, values in accuracies.items():
