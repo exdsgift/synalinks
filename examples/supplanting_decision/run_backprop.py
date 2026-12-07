@@ -66,13 +66,13 @@ def main(n, seed, results=RESULTS):
     path = results / f"backprop_n{n}_s{seed}.json"
     if path.exists():
         raise SystemExit(f"{path} exists: delete it, or move it out of `results/`.")
-    started = time.perf_counter()
     train, val = (arrays(split) for split in task.labelled_data(seed, n))
     x_test, y_test = arrays(task.test_data())
     start = numpy_weights(seed)
     # The architecture only: `set_weights` replaces the jax initialization.
     network = task.starting_network(seed)
     val_accuracy, test_scores = {}, {}
+    started = time.perf_counter()  # the training only, not the start of the processes
     for rate in LEARNING_RATES:
         network.set_weights(start)
         assert all(np.array_equal(a, b) for a, b in zip(network.get_weights(), start))

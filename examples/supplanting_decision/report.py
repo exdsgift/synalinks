@@ -29,6 +29,7 @@ CONDITIONS = {
     **{f"backprop_n{n}": f"Backprop, N = {n}" for n in (16, 64, 256, 369)},
 }
 COLORS = {"rlm": "#257de0", "backprop": "#00b894", "decision": "#f47230"}  # by family
+MAJORITY = 125 / 200  # the accuracy of always answering "benign" on the test set
 SEEDS = 3  # per condition of the criterion, except the single `Decision` pass
 MARGIN = 0.05  # accuracy points that budget 25 at N = 64 may lose to the `Decision`
 CRITERION = (
@@ -245,6 +246,7 @@ def plot_crossover(runs, path):
             label="WSP, budget 0",
             zorder=3,
         )
+    ax.axhline(MAJORITY, color="#999999", linestyle=":", label='Always "benign"')
     if "decision" in runs:
         ax.axhline(
             runs["decision"][0]["test_accuracy"],
@@ -256,8 +258,8 @@ def plot_crossover(runs, path):
     ax.set_xscale("log", base=2)
     ax.set_xticks(sizes, [str(n) for n in sizes])
     ax.minorticks_off()
-    ax.set_ylim(0, 1)
-    ax.legend(frameon=False)
+    ax.set_ylim(0.3, 1)
+    ax.legend(frameon=False, loc="lower right")
     fig.savefig(path, dpi=150, bbox_inches="tight")
     plt.close(fig)
 
