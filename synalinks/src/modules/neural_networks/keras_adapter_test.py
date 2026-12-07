@@ -610,6 +610,15 @@ class BuildNetworkTest(testing.TestCase):
         self.assertIsNone(json.loads(architecture)["build_config"]["input_shape"])
         self.assertIsInstance(_build(architecture, records), keras.Model)
 
+    def test_layers_with_a_null_build_config_are_accepted(self):
+        architecture, records = _network(4, 2)
+
+        def clear(config):
+            for layer in _layers(config)[1:]:
+                layer["build_config"] = None
+
+        self.assertIsInstance(_build(_edit(architecture, clear), records), keras.Model)
+
     def test_a_second_input_layer_is_refused(self):
         architecture, records = _network(4, 2)
         refused = _edit(

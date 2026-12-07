@@ -417,7 +417,7 @@ def _check_build_config(build_config, width, where):
     if shape is not None and shape != [None, width]:
         raise InvalidNetworkError(
             f"The build_config input_shape of {where} is {shape}, "
-            f"the network gives it [null, {width}]."
+            f"the network gives it [null, {width}]: set it to that, or to null."
         )
 
 

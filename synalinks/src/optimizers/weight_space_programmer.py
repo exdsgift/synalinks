@@ -123,7 +123,9 @@ arrays into lists with `.tolist()`, and the config into a string with
   naming the problem. It is free, but every rejected network is counted. At
   most 64 candidates per proposal. The network must be a `Sequential` or
   `Functional` model with at most `inputs["max_params"]` parameters, built
-  only from these layers: {layers}.
+  only from these layers: {layers}. A layer's `build_config` may be null:
+  when you change a width, set the `build_config` of the layers it feeds to
+  null, or `propose` rejects them for the old width.
 - `evaluate(candidate_id)` runs the program on the training batch with that
   candidate and returns `{"reward": ...}`, the mean of the per-sample rewards.
   When the output is one field with allowed values, it also returns
