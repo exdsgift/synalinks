@@ -1,0 +1,292 @@
+# Weight space programming: does a language model write better weights with evaluations?
+
+A language model agent writes the weights of a small neural network by hand, and may
+score its candidates a limited number of times. This experiment measures whether those
+evaluations help. Each LM run gets a budget of 0, 10 or 25 evaluations. It is compared
+with a random search that gets the same number of evaluations and with ordinary
+backpropagation.
+
+The pieces come from this branch:
+- `NeuralNetwork`, a Synalinks module that holds a Keras network as a trainable
+  variable;
+- `WeightSpaceProgrammer`, an optimizer that hands that variable to a
+  `RecursiveLanguageModelAgent`.
+
+The agent works in a sandbox through three host tools:
+- `propose(architecture, weights)` checks a whole network and stores it as a
+  candidate;
+- `evaluate(candidate_id)` runs the program on the training batch with that candidate
+  and spends one evaluation;
+- `submit` keeps one candidate.
+
+The agent never sees the data.
+
+## Success criterion
+
+The criterion was fixed in the design before any run, in commit
+[`74aed07`](https://github.com/exdsgift/synalinks/commit/74aed0749303c4875c742c6d71538e8ed1b1eeee).
+Over 3 seeds, the mean test accuracy at budget 25 must be:
+- at least 10 points above the mean at budget 0;
+- above the mean of random search with 25 evaluations.
+
+`report.py` applies it, and gives no verdict unless each of the three conditions has
+all 3 seeds.
+
+## Setup
+
+The settings are in [`task.py`](task.py) and are the same for every run.
+
+| What | Setting |
+| --- | --- |
+| Data | Two concentric rings: radius 1.0 for label `"a"`, radius 2.0 for label `"b"`. Gaussian radial noise σ = 0.25, uniform angles, balanced classes. Two features named `x0` and `x1`. Data seed 0 for every run. |
+| Splits | 200 train, 200 validation, 1,000 test rows |
+| Starting network | `Sequential([Input((2,), name="features"), Dense(8, activation="relu", name="hidden"), Dense(2, name="output")], name="network")`, 42 parameters. Keras default initialization with the run's seed; argmax over the two logits. |
+| Size limit | `max_params` = 1,000 |
+| Program and reward | `NeuralNetwork` in a functional program, `ExactMatch` |
+| LM | `LanguageModel(model="openai/gpt-5.5")`, no temperature (GPT-5.5 accepts only its default), `max_iterations=30`, `timeout=60` |
+| Training | `fit(x_train, y_train, validation_data=(x_val, y_val), batch_size=200, validation_batch_size=200, minibatch_size=None, epochs=1)`: one proposal per run |
+| Test accuracy | `evaluate(x_test, y_test, batch_size=1000)` |
+
+The run seed sets only the network's initialization and, for random search, its
+perturbations.
+
+The conditions:
+- **LM, budget 0, 10 or 25** ([`run_rlm.py`](run_rlm.py)): the agent gets that many
+  `evaluate` calls.
+- **Random search, budget 10 or 25** ([`run_random_search.py`](run_random_search.py)):
+  each candidate is a Gaussian perturbation (std 0.1) of the starting weights, scored
+  with the same `evaluate`. The best one is kept.
+- **Backprop** ([`run_backprop.py`](run_backprop.py)): Adam on the same starting
+  weights, for 500 full-batch epochs, at learning rates 1e-3, 3e-3 and 1e-2. The rate
+  with the best validation accuracy is kept, the lowest one on a tie.
+
+### What the agent receives
+
+The description the agent gets, which names neither the features' meaning nor the
+rule:
+
+```text
+Binary classification of points with two numeric features
+```
+
+`WSP_INSTRUCTIONS`, quoted exactly as the agent receives it. It follows the default
+instructions of `RecursiveLanguageModelAgent`:
+
+```text
+Your task: write the weights of a small neural network so that the program
+that holds it earns the highest reward. Read the network, decide what each
+unit should compute, and set the weights yourself.
+
+`inputs` holds:
+- `description`: what the network is for.
+- `architecture`: the Keras config of the network, as a JSON string.
+- `weights`: one record per weight array, `{"path", "shape", "values"}`, with
+  the values flattened in row-major order. A Dense kernel has the shape
+  `[inputs, units]`.
+- `max_params`: the most parameters the network may have.
+- `input_fields`: the input fields, in the order of the input units.
+- `output_fields`: the output fields, in the order of the output units. With
+  one field that has `allowed_values`, output unit i stands for
+  `allowed_values[i]` and the largest output wins. Otherwise each field is one
+  output unit, read as its value.
+- `parent_reward`: the mean reward of the current network on the training
+  batch.
+- `max_evaluations`: how many times you may call `evaluate` in this proposal.
+You never see the training data or its labels.
+
+Sandbox functions. Their arguments and results are JSON only: turn NumPy
+arrays into lists with `.tolist()`, and the config into a string with
+`json.dumps`.
+- `propose(architecture, weights)` checks a whole network, both arguments
+  required, and stores it. It returns `{"candidate_id": "c1"}` (then "c2", and
+  so on; the same network proposed twice gets a new id) or `{"error": ...}`
+  naming the problem. It is free, but every rejected network is counted. At
+  most 64 candidates per proposal. The network must be a `Sequential` or
+  `Functional` model with at most `inputs["max_params"]` parameters, built
+  only from these layers: `InputLayer`, `Dense`, `Dropout`, `Activation` and `ReLU`. A layer's `build_config` may be null:
+  when you change a width, set the `build_config` of the layers it feeds to
+  null, or `propose` rejects them for the old width.
+- `evaluate(candidate_id)` runs the program on the training batch with that
+  candidate and returns `{"reward": ...}`, the mean of the per-sample rewards.
+  When the output is one field with allowed values, it also returns
+  `reward_by_class`: the mean reward per target, keyed by the whole target
+  written as JSON, for example the key '{"label": "low"}'. Each call that runs
+  the program costs one evaluation, even if the program fails; an unknown id
+  costs nothing. The current network is the candidate "parent": you can
+  evaluate it without proposing it.
+- Once `max_evaluations` evaluations are spent, `evaluate` returns
+  `{"error": "evaluation budget exhausted"}` and runs nothing. It does not
+  tell you how many remain: count them yourself. With `max_evaluations` 0,
+  every call returns that error.
+- `submit(result={"candidate_id": ...})` ends the proposal and keeps that
+  candidate; "parent" keeps the current network. If you run out of turns
+  without `submit`, you are asked for a candidate id once more; an unknown id
+  keeps the best evaluated candidate, else the last valid one.
+
+The sandbox keeps its variables between the snippets of this proposal, and
+starts empty in the next proposal. Keep the weights as NumPy arrays and the
+config as a dict, and send them to `propose` when they are ready. You may run
+the network yourself in NumPy on inputs you choose, for example a grid over
+the input space, to see what it computes.
+
+Do not train the network: no gradient descent, and no iterative or
+least-squares fitting, not even on data you make up. Write the weights by
+reasoning about what each unit computes.
+
+To add capacity without losing what the network already computes, widen a
+hidden layer by copying a unit and splitting its outgoing weights between the
+copies (Net2Net).
+```
+
+## Results
+
+Every condition ran on commit `c86e09b8`, 3 seeds each. The files are in
+[`results/`](results/): one JSON per run, the agent's messages in
+`results/trajectories/`, and [`results/summary.md`](results/summary.md), which
+`report.py` writes.
+
+| Condition | Seeds | Mean ± std | Per seed |
+| --- | --- | --- | --- |
+| LM, budget 0 | 3 | 0.513 ± 0.015 | s0 0.511, s1 0.529, s2 0.500 |
+| LM, budget 10 | 3 | 0.534 ± 0.073 | s0 0.492, s1 0.619, s2 0.492 |
+| LM, budget 25 | 3 | 0.661 ± 0.100 | s0 0.775, s1 0.589, s2 0.620 |
+| Random search, budget 10 | 3 | 0.530 ± 0.042 | s0 0.513, s1 0.578, s2 0.500 |
+| Random search, budget 25 | 3 | 0.537 ± 0.039 | s0 0.533, s1 0.578, s2 0.500 |
+| Backprop | 3 | 0.970 ± 0.002 | s0 0.972, s1 0.970, s2 0.969 |
+
+The standard deviation is the sample one (ddof = 1). Backprop chose a learning rate of
+3e-3 for every seed.
+
+**Verdict: met.**
+- Budget 25 minus budget 0: **+0.148**, against the ≥ +0.10 required.
+- Budget 25 minus random search 25: **+0.124**, against the > 0 required.
+
+![Test accuracy by condition](results/accuracy.png)
+
+### Cost
+
+| Condition | Seed | Cost (USD) | Total tokens | Wall (s) |
+| --- | --- | --- | --- | --- |
+| LM, budget 0 | s0 | 0.0564 | 7,098 | 36 |
+| LM, budget 0 | s1 | 0.0710 | 7,578 | 47 |
+| LM, budget 0 | s2 | 0.0918 | 8,393 | 60 |
+| LM, budget 10 | s0 | 0.3445 | 32,255 | 223 |
+| LM, budget 10 | s1 | 0.1636 | 30,290 | 117 |
+| LM, budget 10 | s2 | 0.0966 | 17,603 | 53 |
+| LM, budget 25 | s0 | 0.1398 | 23,921 | 85 |
+| LM, budget 25 | s1 | 0.1664 | 32,356 | 91 |
+| LM, budget 25 | s2 | 0.1851 | 29,265 | 101 |
+
+The 9 runs cost $1.32. The cap for the whole experiment was €30, which is $32.40 at
+the ECB reference rate of 1.0801 USD per EUR. The pilot and development runs cost
+$0.58 more, so these runs used `--cap-usd 31.80`.
+
+![Cost per LM run](results/cost.png)
+
+### What the agent did
+
+- **Budget 0.** The agent cannot score anything. In two runs it kept the starting
+  network, and in the third it submitted a guess. All three end near chance.
+- **Budgets 10 and 25.** The agent probes the task with batches of hand-written
+  hypotheses. Each one is a small network whose units it set up itself:
+  - linear rules on the sign of `x0`, `x1`, `x0 + x1` and `x0 − x1`;
+  - constant classifiers;
+  - then shapes built from ReLU pairs: a diamond `|x0| + |x1| < t`, a square, a V.
+
+  It reads `reward` and `reward_by_class` and moves to the next batch.
+- **Best result.** Budget 25, seed 0, reached 0.775 with "outside a square of
+  half-width 0.8". It found that shape with its last evaluation, so no budget was left
+  to tune the threshold.
+- **Seed 1** never tried a closed shape around the origin.
+
+Every weight comes from rules the agent wrote, so the networks can be read: each is a
+handful of half-planes and a threshold.
+
+### Snippets flagged for manual review
+
+`report.py` flags any snippet that contains `grad`, `lstsq`, `optimize`, `fit(` or
+`epoch`. It flagged one. Budget 10, seed 0, snippet 4 fits a direction by least squares
+to four reward margins of its own linear probes:
+
+```python
+import numpy as np
+A=np.array([[-1,0],[0,-1],[-1,-1],[1,-1]],float)
+y=np.array([.06,.09,.13,.09])
+print(np.linalg.lstsq(A,y,rcond=None)[0])
+# v for b if v.x>0
+```
+
+That breaks the instruction against least-squares fitting. The agent printed the result
+and did not use it: the next snippet submits `sum_neg`, a linear rule it wrote by hand
+earlier, which scored 0.492. The run stays in the table as it came out.
+
+The unflagged snippets of budget 25, seeds 0 and 1, were also read by hand. They hold
+only hand-written hypotheses and their evaluation.
+
+### Limits
+
+- **The task is a toy.** Two features and a radial boundary are a textbook case. These
+  results say nothing about tasks without a simple closed-form boundary, or about
+  larger networks.
+- **The random search is a weak baseline.** It perturbs the starting weights and barely
+  moves in 25 tries. A stronger black-box search was not measured.
+- **Three seeds are few**, and the spread at budget 25 is large (± 0.100).
+- **Budget 10 is no better than random search.**
+- **Backprop is far ahead** (0.970). The case for this method is a reward without
+  gradients, very few evaluations, or a network that has to be readable, not accuracy.
+
+## How the language model was used
+
+- **Final runs:** the optimizer calls `openai/gpt-5.5` through litellm, for every LM run
+  above.
+- **Pilot:** one run on `openrouter/anthropic/claude-haiku-5.5` measured the cost per
+  run before the final set. It is not part of the results.
+- **Inside the sandbox:** the agent writes Python snippets that run there, and calls
+  `propose`, `evaluate` and `submit` as host tools.
+- **No LM in the baselines:** random search and backprop call no language model.
+
+On Apple silicon the sandbox runs in a microVM where the agent cannot import Keras. Its
+snippets work with NumPy and call the host tools, which build and run the network on the
+host. On Linux the sandbox needs FUSE: install `fuse3`, or run Docker with
+`--privileged`.
+
+## Rerun
+
+From the repository root, with the optional `neural` extra (Keras, JAX and SciPy):
+
+```bash
+uv sync --extra neural
+cd examples/weight_space_programming
+```
+
+The baselines need no key:
+
+```bash
+for b in 10 25; do for s in 0 1 2; do uv run python run_random_search.py --budget $b --seed $s; done; done
+for s in 0 1 2; do uv run python run_backprop.py --seed $s; done
+```
+
+The LM runs need `OPENAI_API_KEY`. `run_rlm.py` reads the key variable of the model's
+provider: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`. Each run adds up
+the cost already recorded in `results/` and refuses to start if one more run could pass
+the cap. It never overwrites a result file, so move `results/` aside first.
+
+```bash
+for b in 0 10 25; do for s in 0 1 2; do uv run python run_rlm.py --budget $b --seed $s --model openai/gpt-5.5 --projected-cost 1.00 --cap-usd 32.40; done; done
+uv run python report.py
+```
+
+`report.py` writes `results/summary.md`, `results/accuracy.png` and `results/cost.png`.
+
+The baselines repeat their numbers exactly. The LM runs do not, because the model
+samples at its default temperature: a rerun of budget 0, seed 0, scored 0.500 where the
+committed run scored 0.511.
+
+The tests of these scripts run with `uv run pytest` from this folder.
+
+Where `uv sync` does not work, for example on an Intel Mac, the same commands run in a
+Linux container:
+
+```bash
+docker run --rm -it --privileged --env OPENAI_API_KEY -v "$PWD":/work -w /work python:3.13 bash -c "apt-get update && apt-get install -y fuse3 && pip install uv && uv sync --extra neural && cd examples/weight_space_programming && bash"
+```
