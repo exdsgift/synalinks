@@ -1,0 +1,146 @@
+import json
+from pathlib import Path
+
+import report
+
+from synalinks.src import testing
+
+# The three conditions the criterion compares, with three seeds each.
+CRITERION_RUNS = dict(
+    rlm_b0=[0.5, 0.5, 0.5], rlm_b25=[0.8, 0.8, 0.8], random_b25=[0.6, 0.6, 0.6]
+)
+
+
+def tool_call(code, name="run_python_code"):
+    arguments = json.dumps({"code": code})
+    return {
+        "id": "call",
+        "type": "function",
+        "function": {"name": name, "arguments": arguments},
+    }
+
+
+def assistant(*calls):
+    return {"role": "assistant", "content": None, "tool_calls": list(calls)}
+
+
+class ReportTest(testing.TestCase):
+    def _results(self, **accuracies):
+        """A results folder with one file per seed, like `rlm_b25=[0.8, 0.7, 0.9]`."""
+        results = Path(self.get_temp_dir())
+        for key, values in accuracies.items():
+            for seed, accuracy in enumerate(values):
+                run = {"seed": seed, "test_accuracy": accuracy, "wall_seconds": 30.0}
+                if key.startswith("rlm"):
+                    budget = int(key.rsplit("_b", 1)[1])
+                    run |= {"budget": budget, "cost": 0.0123, "total_tokens": 12345}
+                (results / f"{key}_s{seed}.json").write_text(json.dumps(run))
+        return results
+
+    def _report(self, results=None, **accuracies):
+        """The text of the `summary.md` written for the results."""
+        results = results or self._results(**accuracies)
+        report.main(results)
+        return (results / "summary.md").read_text()
+
+    def test_the_verdict_is_met_above_the_margin_and_the_search(self):
+        text = self._report(**CRITERION_RUNS)
+
+        self.assertIn(report.CRITERION, text)
+        self.assertIn("**Met.**", text)
+        self.assertIn("Budget 25 minus budget 0: +0.300", text)
+        self.assertIn("Budget 25 minus random search 25: +0.200", text)
+
+    def test_the_verdict_is_not_met_unless_both_gaps_hold(self):
+        cases = {
+            "gap to budget 0 below the margin": dict(rlm_b25=[0.59] * 3),
+            "random search ahead": dict(random_b25=[0.85] * 3),
+            "tie with random search": dict(random_b25=[0.8] * 3),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                text = self._report(**{**CRITERION_RUNS, **change})
+
+                self.assertIn("**Not met**: negative or inconclusive", text)
+                self.assertNotIn("**Met.**", text)
+
+    def test_a_gap_of_exactly_the_margin_is_met(self):
+        # 0.7 - 0.6 is 0.0999... in floating point.
+        text = self._report(rlm_b0=[0.6] * 3, rlm_b25=[0.7] * 3, random_b25=[0.5] * 3)
+
+        self.assertIn("**Met.**", text)
+
+    def test_the_verdict_is_not_decidable_without_three_seeds_of_each_condition(self):
+        runs = {**CRITERION_RUNS, "rlm_b25": [0.8, 0.8]}
+        del runs["random_b25"]
+
+        text = self._report(**runs)
+
+        self.assertIn("**Not decidable**", text)
+        self.assertIn("LM, budget 25 has 2", text)
+        self.assertIn("Random search, budget 25 has 0", text)
+
+    def test_optional_conditions_may_be_missing_and_the_pilot_counts_in_none(self):
+        # The pilot would flip the verdict and add a row, if it counted.
+        results = self._results(rlm_pilot_b25=[0.0] * 3, **CRITERION_RUNS)
+
+        text = self._report(results)
+
+        self.assertIn("**Met.**", text)
+        self.assertIn("| LM, budget 25 | 3 |", text)
+        self.assertNotIn("pilot", text)
+        self.assertNotIn("Backprop", text)
+        self.assertNotIn("budget 10", text)
+        for name in ("accuracy.png", "cost.png"):
+            self.assertGreater((results / name).stat().st_size, 0)
+
+    def test_a_condition_shows_its_mean_std_per_seed_accuracy_and_cost(self):
+        text = self._report(rlm_b25=[0.5, 0.6, 0.7], backprop=[0.9])
+
+        # The sample standard deviation: 0.1 for these three seeds, none for one.
+        self.assertIn(
+            "| LM, budget 25 | 3 | 0.600 ± 0.100 | s0 0.500, s1 0.600, s2 0.700 |", text
+        )
+        self.assertIn("| Backprop | 1 | 0.900 ± n/a | s0 0.900 |", text)
+        self.assertIn("| LM, budget 25 | s2 | 0.0123 | 12,345 | 30 |", text)
+        self.assertNotIn("| Backprop | s0 |", text)  # no cost row: it uses no LM
+
+    def test_flagged_snippets_are_listed_per_trajectory(self):
+        results = self._results(**CRITERION_RUNS)
+        (results / "trajectories").mkdir()
+        malformed = tool_call("")
+        malformed["function"]["arguments"] = "{optimize"
+        messages = [
+            {"role": "user", "content": "call grad on the network"},
+            assistant(
+                tool_call("w = np.zeros(8)"), tool_call("w = np.linalg.lstsq(a, b)[0]")
+            ),
+            {"role": "tool", "tool_call_id": "call", "content": "lstsq in an output"},
+            assistant(
+                tool_call("net.fit(x, y, epochs=3)"), tool_call("for Epoch in x: pass")
+            ),
+            assistant(tool_call("grad = 1", name="another_tool"), malformed),
+        ]
+        (results / "trajectories" / "rlm_b25_s0.json").write_text(json.dumps(messages))
+        (results / "trajectories" / "rlm_b25_s1.json").write_text(
+            "[]"
+        )  # the agent raised
+
+        text = self._report(results)
+        review = text.split("## Snippets flagged for manual review")[1]
+
+        self.assertIn("### rlm_b25_s0\n\nSnippets run: 5. Flagged: 4.", review)
+        self.assertIn("### rlm_b25_s1\n\nSnippets run: 0. Flagged: 0.", review)
+        self.assertIn("Snippet 2 contains `lstsq`:", review)
+        self.assertIn("Snippet 3 contains `fit(`, `epoch`:", review)
+        self.assertIn("Snippet 4 contains `epoch`:", review)  # in any case
+        self.assertIn("Snippet 5 contains `optimize`:", review)  # malformed arguments
+        for flagged in (
+            "np.linalg.lstsq(a, b)[0]",
+            "net.fit(x, y, epochs=3)",
+            "{optimize",
+        ):
+            self.assertIn(flagged, review)
+        # Not code of `run_python_code`, or without a flagged word.
+        for ignored in ("w = np.zeros(8)", "grad = 1", "call grad", "lstsq in an output"):
+            self.assertNotIn(ignored, review)
