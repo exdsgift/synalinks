@@ -240,8 +240,9 @@ Snippets that contain {flagged}, in any case.
 """
 
 
-def new_axes(title, ylabel):
-    fig, ax = plt.subplots(figsize=(10, 4.5))
+def new_axes(title, ylabel, width):
+    """Axes `width` inches wide, so that the tick labels of many bars do not overlap."""
+    fig, ax = plt.subplots(figsize=(max(10, width), 4.5))
     ax.set(title=title, ylabel=ylabel)
     ax.grid(axis="y", color="#e5e5e5")
     ax.set_axisbelow(True)
@@ -256,7 +257,7 @@ def save(fig, path):
 
 def plot_accuracy(runs, path):
     """The mean of each condition as a bar, and each seed as a point."""
-    fig, ax = new_axes("Test accuracy by condition", "Test accuracy")
+    fig, ax = new_axes("Test accuracy by condition", "Test accuracy", 1.5 * len(runs))
     for x, (key, group) in enumerate(runs.items()):
         color = COLORS[key.split("_")[0]]
         values = [r["test_accuracy"] for r in group]
@@ -269,20 +270,21 @@ def plot_accuracy(runs, path):
 
 
 def plot_cost(runs, path):
-    fig, ax = new_axes("Cost per LM run", "Cost (USD)")
     lm_runs = [
         (key.split("_", 1)[1], r)
         for key, group in runs.items()
         if key.startswith("rlm")
         for r in group
     ]
+    fig, ax = new_axes("Cost per LM run", "Cost (USD)", 0.8 * len(lm_runs))
     ax.bar(
         range(len(lm_runs)),
         [r["cost"] for _, r in lm_runs],
         width=0.5,
         color=COLORS["rlm"],
     )
-    ax.set_xticks(range(len(lm_runs)), [f"{tag} s{r['seed']}" for tag, r in lm_runs])
+    labels = [f"{tag} s{r['seed']}" for tag, r in lm_runs]
+    ax.set_xticks(range(len(lm_runs)), labels, rotation=45, ha="right")
     ax.set_ylim(bottom=0)
     save(fig, path)
 
