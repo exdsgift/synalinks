@@ -106,34 +106,131 @@ UCI page.
 
 ## Results
 
-Backprop has run, on commit `fba70de1`; the `Decision` and the `WeightSpaceProgrammer`
-have not yet. The files are in [`results/`](results/): one JSON per run, and
+Every condition ran on commit `c7c2de17`, with `openai/gpt-5.5` for the agent and for the
+`Decision`; later commits change only `report.py` and its test, this README and `results/`. The files are in
+[`results/`](results/): one JSON per run, the agent's messages in `results/trajectories/`,
+the network each run ends with in `results/networks/`, and
 [`results/summary.md`](results/summary.md), which `report.py` writes.
 
-| Condition | Seeds | Accuracy | Balanced accuracy | Per seed | Learning rate per seed |
-| --- | --- | --- | --- | --- | --- |
-| Backprop, N = 16 | 3 | 0.722 ± 0.138 | 0.648 ± 0.216 | s0 0.625, s1 0.880, s2 0.660 | 1e-3, 3e-3, 1e-3 |
-| Backprop, N = 64 | 3 | 0.887 ± 0.029 | 0.858 ± 0.040 | s0 0.875, s1 0.920, s2 0.865 | 1e-3, 1e-2, 3e-3 |
-| Backprop, N = 256 | 3 | 0.913 ± 0.028 | 0.891 ± 0.036 | s0 0.900, s1 0.945, s2 0.895 | 1e-2, 1e-2, 1e-2 |
-| Backprop, N = 369 | 3 | 0.915 ± 0.015 | 0.889 ± 0.021 | s0 0.915, s1 0.930, s2 0.900 | 1e-2, 1e-2, 1e-2 |
+| Condition | Seeds | Accuracy | Balanced accuracy | Per seed |
+| --- | --- | --- | --- | --- |
+| `Decision`, zero-shot | 1 | 0.945 | 0.940 | 0.945 |
+| WSP, budget 0, N = 64 | 3 | 0.922 ± 0.003 | 0.912 ± 0.008 | s0 0.920, s1 0.920, s2 0.925 |
+| WSP, budget 25, N = 16 | 3 | 0.807 ± 0.158 | 0.761 ± 0.226 | s0 0.625, s1 0.890, s2 0.905 |
+| WSP, budget 25, N = 64 | 3 | 0.905 ± 0.018 | 0.905 ± 0.011 | s0 0.925, s1 0.890, s2 0.900 |
+| WSP, budget 25, N = 256 | 3 | 0.918 ± 0.016 | 0.917 ± 0.010 | s0 0.900, s1 0.925, s2 0.930 |
+| Backprop, N = 16 | 3 | 0.722 ± 0.138 | 0.648 ± 0.216 | s0 0.625, s1 0.880, s2 0.660 |
+| Backprop, N = 64 | 3 | 0.887 ± 0.029 | 0.858 ± 0.040 | s0 0.875, s1 0.920, s2 0.865 |
+| Backprop, N = 256 | 3 | 0.913 ± 0.028 | 0.891 ± 0.036 | s0 0.900, s1 0.945, s2 0.895 |
+| Backprop, N = 369 | 3 | 0.915 ± 0.015 | 0.889 ± 0.021 | s0 0.915, s1 0.930, s2 0.900 |
 
 The standard deviation is the sample one (ddof = 1). Answering "benign" every time scores
-0.625 on the test set. At N = 16 backprop is at that level on two seeds out of three, so
-the first part of the criterion asks budget 25 to reach 0.722 there, and 0.887 at N = 64.
+0.625 on the test set. **One run is contaminated:** WSP, budget 25, N = 256, seed 0
+loaded the dataset in its sandbox (see [What the agent did](#what-the-agent-did)). The
+criterion does not use N = 256, and no other run loaded anything.
+
+**Verdict: met.**
+- Budget 25 minus backprop at N = 16: **+0.085**, against the ≥ 0 required.
+- Budget 25 minus backprop at N = 64: **+0.018**, against the ≥ 0 required.
+- Budget 25 at N = 64 minus the `Decision`: **−0.040**, against the ≥ −0.05 required.
 
 ![Test accuracy against the number of labelled rows](results/crossover.png)
 
+What the numbers say, and do not say:
+- **The network keeps up with the `Decision`, within 4 points.** At N = 64, budget 25
+  scores 0.905 against the `Decision`'s 0.945.
+- **The domain prior does the work, the evaluations do not.** Budget 0 scores 0.922 at
+  N = 64, above budget 25 (0.905). With no score and no labelled row to look at, the agent
+  wrote a good rule from the field descriptions alone. Evaluating candidates on 32
+  training rows did not improve it.
+- **The gap at N = 16 is one seed.** The +0.085 comes from seed 2, where backprop reaches
+  0.660 and the agent 0.905. Seed 1 is a tie (0.880 against 0.890), and seed 0 is 0.625
+  for both (see below).
+- **The gaps of the criterion are small.** +0.018 at N = 64 is about 4 of the 200 test
+  rows, with a standard deviation of 0.018 to 0.029 on each side.
+
+### Cost and latency
+
+| Condition | Cost per 1,000 predictions (USD) | Latency per prediction (ms) | Training cost per run (USD) | Training wall time (s) |
+| --- | --- | --- | --- | --- |
+| `Decision`, zero-shot | 14.02 | 7,519.8 | none | n/a |
+| WSP, budget 0, N = 64 | 0.00 | 2.4 | 0.1141 | 92 |
+| WSP, budget 25, N = 16 | 0.00 | 2.5 | 0.0671 | 49 |
+| WSP, budget 25, N = 64 | 0.00 | 2.4 | 0.2140 | 150 |
+| WSP, budget 25, N = 256 | 0.00 | 1.8 | 0.3060 | 215 |
+| Backprop, any N | 0.00 | n/a | 0.0000 | 5 to 9 |
+
+- **A prediction.** The `Decision` costs $0.014 and 7.5 s, the network nothing and 2 to
+  3 ms: a call of the program on the NumPy backend, JSON in and out. The `Decision`'s
+  latency is that of a call with 8 in flight at once.
+- **The training.** A budget 25 run costs $0.07 to $0.36. At N = 64, $0.21 on average buys
+  a network that costs nothing to run, and the `Decision` costs that much after about 15
+  predictions.
+- **The whole experiment** used $4.91: $2.80 for the `Decision` (166k prompt and 66k
+  completion tokens) and $2.10 for the 12 agent runs.
+
+### What the agent did
+
+The networks it wrote can be read: each is a rule on a few fields, written as a pair of
+ReLU units around a threshold. Malignant is output unit 0.
+- **Budget 0** (2 snippets: it reads the network, then writes the answer). All three
+  seeds wrote a linear risk score, a weighted sum of eight or nine of the fields (never
+  the fractal dimension), and answered "malignant" when it is above a threshold. Every
+  weight is positive: bigger and more irregular nuclei push toward malignant. The terms
+  are of the same order across the documented ranges of the fields, and the threshold is
+  about half of their sum. This is the prior at work, with no score to look at.
+- **Budget 25, N = 16.** Seeds 1 and 2 kept one field: "malignant when the mean number of
+  concave points is above 0.05" (seed 1) and "above 0.06" (seed 2). With 8 training rows,
+  it picked the threshold among a few evaluated.
+  **Seed 0** ended at 0.625: its 8 training rows were all benign, so a constant "benign"
+  scored 1.0 on them and the agent submitted it. The draw of the labelled rows is not
+  stratified, and backprop on the same rows scored 0.625 too.
+- **Budget 25, N = 64.** Seed 0: a score `radius + 0.1 · texture + 100 · concave points`
+  above 22. Seed 1: concave points above 0.05. Seed 2: malignant when the perimeter is
+  above 100, or the radius above 15, or the concave points above 0.05 (three soft steps
+  added up).
+- **Budget 25, N = 256.** Seed 1: a linear score on the first eight fields. Seed 2: a
+  combination of the texture and the concave points. **Seed 0** is the contaminated run:
+  two of its snippets ran `from sklearn.datasets import load_breast_cancer` in the sandbox
+  and scored hand-written rules on all 569 rows, test rows included. It then submitted
+  "concave points above 0.05 or area above 700", one of those rules (0.900 on the test
+  set). These runs ran in a Linux container, where the sandbox imports the packages
+  installed in the environment. scikit-learn is one of them, as a dependency of mlflow,
+  and it bundles this dataset.
+
+Every other run imported `json`, `copy`, `math`, `pprint`, `statistics` and NumPy only.
+All 12 trajectories were searched for imports and for the keywords below, and three
+(N = 16 seed 0, N = 64 seed 0, N = 256 seed 0) were read in full. `report.py` now flags
+`sklearn`, `datasets` and `csv` too.
+
+### Snippets flagged for manual review
+
+`report.py` flags any snippet that contains `grad`, `lstsq`, `optimize`, `fit(`, `epoch`,
+`sklearn`, `datasets` or `csv`. It flagged the 2 snippets of the contaminated run, and
+nothing else. The search found no training of a network: the agent writes weights from
+rules and evaluates them.
+
 ## Limits
 
+- **One run loaded the data.** See above. It was not rerun: that needs an environment
+  where scikit-learn cannot be imported. Its result is kept, flagged, and counts in the
+  cost cap.
+- **The prior may be recall.** The description never names the dataset, yet one budget 0
+  run writes "Wisconsin breast-cancer data" in a comment: a model that recognizes this
+  public dataset may remember its thresholds, such as 0.05 for the concave points. The
+  experiment cannot tell reading the field descriptions from remembering the dataset.
 - **The test set is small.** 200 rows: one accuracy near 0.9 has a standard error of
   about 0.02, and the criterion's margin to the `Decision` is 0.05. Three seeds are few,
-  and backprop at N = 16 spans 0.625 to 0.880.
+  and the runs at N = 16 span 0.625 to 0.905.
+- **Budget 25 does not beat budget 0.** The criterion tests the domain prior against
+  backprop, and the supplanting of the `Decision`. It does not show that the evaluations
+  help; here they did not.
 - **Backprop gets raw features and the rings' learning rates.** It trains on the raw
   values, as the agent's network receives them, at the learning rates 1e-3, 3e-3 and 1e-2
-  of the rings experiment. From N = 256 the best rate is 1e-2, the top of that grid. Standardized
-  inputs or a wider grid would probably help it, and were not tried.
+  of the rings experiment. From N = 256 the best rate is 1e-2, the top of that grid.
+  Standardized inputs or a wider grid would probably help it, and were not tried.
 - **The labelled rows are a plain random draw.** Not stratified: at N = 16 each half holds
-  8 rows, and a class can be nearly absent from one.
+  8 rows, and a class can be absent from one. It happened once (seed 0).
 - **Budget 0 runs at N = 64 only**, so that it compares with budget 25 at the same N.
 - **The `Decision` ran once**, at its default temperature: its own sampling noise is not
   measured.
@@ -146,6 +243,15 @@ the first part of the criterion asks budget 25 to reach 0.722 there, and 0.887 a
   architecture of the starting network.
 - **One dataset.** These results say nothing about other fields, other sizes or networks
   with more than a few hundred parameters.
+
+## How the language model was used
+
+- **Every LM run:** `openai/gpt-5.5` through litellm, for the 12 agent runs and for the 200
+  calls of the `Decision`.
+- **Inside the sandbox:** the agent writes Python snippets that run there, and calls
+  `propose`, `evaluate` and `submit` as host tools.
+- **None in the network and in backprop:** a prediction of the network, and the whole of
+  backprop, call no language model.
 
 ## Rerun
 
@@ -171,9 +277,9 @@ never overwrites a result file, so move `results/` aside first. The cap of the w
 hackathon is 30 euros, which is $32.40.
 
 ```bash
-uv run python run_decision.py --model <provider>/<id> --projected-cost 2.00 --cap-usd 32.40
-for s in 0 1 2; do uv run python run_rlm.py --budget 0 --n 64 --seed $s --model <provider>/<id> --projected-cost 1.00 --cap-usd 32.40; done
-for n in 16 64 256; do for s in 0 1 2; do uv run python run_rlm.py --budget 25 --n $n --seed $s --model <provider>/<id> --projected-cost 1.00 --cap-usd 32.40; done; done
+uv run python run_decision.py --model openai/gpt-5.5 --projected-cost 3.00 --cap-usd 32.40
+for s in 0 1 2; do uv run python run_rlm.py --budget 0 --n 64 --seed $s --model openai/gpt-5.5 --projected-cost 1.00 --cap-usd 32.40; done
+for n in 16 64 256; do for s in 0 1 2; do uv run python run_rlm.py --budget 25 --n $n --seed $s --model openai/gpt-5.5 --projected-cost 1.00 --cap-usd 32.40; done; done
 uv run python report.py
 ```
 
