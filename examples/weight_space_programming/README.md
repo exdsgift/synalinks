@@ -212,6 +212,8 @@ cost outside both, and refuses a run that would pass `--cap-usd`, which defaults
 32.40. These runs started before the check counted the other folder and the $1.90: the
 registered set used `--cap-usd 30.48`, the extras `--cap-usd 30.50`, and before each
 growth run the demo's recorded spending was subtracted from it by hand.
+The check does not cover a run that crashes after its LM calls, which leaves no result
+file, nor two runs that start at once.
 
 ![Cost per LM run](results/cost.png)
 
