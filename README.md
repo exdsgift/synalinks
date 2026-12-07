@@ -21,15 +21,22 @@ The experiment asks whether those evaluations help, on a two-ring classification
 | LM, budget 0 | 3 | 0.504 ± 0.006 | s0 0.511, s1 0.500, s2 0.500 |
 | LM, budget 10 | 3 | 0.523 ± 0.000 | s0 0.523, s1 0.523, s2 0.523 |
 | LM, budget 25 | 3 | 0.717 ± 0.043 | s0 0.743, s1 0.667, s2 0.740 |
+| LM, budget 50 (extra) | 3 | 0.805 ± 0.130 | s0 0.955, s1 0.743, s2 0.718 |
 | Random search, budget 10 | 3 | 0.530 ± 0.042 | s0 0.513, s1 0.578, s2 0.500 |
 | Random search, budget 25 | 3 | 0.537 ± 0.039 | s0 0.533, s1 0.578, s2 0.500 |
+| Random search, budget 50 (extra) | 3 | 0.532 ± 0.046 | s0 0.533, s1 0.578, s2 0.486 |
 | Backprop | 3 | 0.970 ± 0.002 | s0 0.972, s1 0.970, s2 0.969 |
+| LM, 1-hidden-unit start, budget 25 (extra) | 3 | 0.656 ± 0.054 | s0 0.718, s1 0.626, s2 0.624 |
+| Random search, 1-hidden-unit start, budget 25 (extra) | 3 | 0.583 ± 0.053 | s0 0.522, s1 0.610, s2 0.616 |
+| Backprop, 1-hidden-unit start (extra) | 3 | 0.617 ± 0.002 | s0 0.618, s1 0.617, s2 0.615 |
 
 The success criterion was fixed before the runs, and it is **met**:
 - budget 25 is +0.213 above budget 0, where at least +0.10 was required;
 - budget 25 is +0.180 above random search with 25 evaluations.
 
-The 9 LM runs cost $1.47. The setup, the agent's exact instructions, the manual review
+The 9 LM runs of the registered set cost $1.47. The extras were added afterwards: budget 50
+and random search 50, and a growth set on a start too small to solve the task, which has
+its own criterion and does **not** meet it. The 6 extra LM runs cost $1.38. The setup, the agent's exact instructions, the manual review
 of its code, the limits and the commands to rerun every condition are in
 [`examples/weight_space_programming/README.md`](examples/weight_space_programming/README.md).
 
