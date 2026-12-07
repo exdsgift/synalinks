@@ -173,6 +173,13 @@ class RunRlmTest(testing.TestCase):
 
         await self._refused("rlm_b25_s0.json exists", KEY, results)
 
+    async def test_a_leftover_trajectory_is_never_overwritten(self):
+        results = self._results()
+        (results / "trajectories").mkdir()
+        (results / "trajectories" / "rlm_b25_s0.json").write_text("[]")
+
+        await self._refused("trajectories/rlm_b25_s0.json exists", KEY, results)
+
     async def test_a_run_whose_language_model_never_answers_writes_nothing(self):
         results = Path(self.get_temp_dir())
         with (

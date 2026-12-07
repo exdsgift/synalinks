@@ -9,8 +9,9 @@ would exceed `--cap-usd`, the 32.40 dollars of the hackathon. What counts as spe
 the cost that the result files of this folder and of the supplanting demo's record,
 plus the 1.90 dollars outside both. The result goes to
 `results/rlm_b<budget>_s<seed>.json` and the agent's messages to
-`results/trajectories/rlm_b<budget>_s<seed>.json`. A start with `--hidden` other than
-the default 8 units writes `rlm_h<units>_b<budget>_s<seed>.json` instead.
+`results/trajectories/rlm_b<budget>_s<seed>.json`, and a run refuses to overwrite either.
+A start with `--hidden` other than the default 8 units writes
+`rlm_h<units>_b<budget>_s<seed>.json` instead.
 """
 
 import argparse
@@ -92,10 +93,14 @@ async def main(
     path = results / f"rlm{task.variant(hidden)}_b{budget}_s{seed}.json"
     check_api_key(model)
     check_cap(results, projected_cost, cap_usd)
-    if path.exists():  # overwriting it would drop its cost from the spend of the cap
-        raise SystemExit(
-            f"{path} exists: set it aside in {results / 'excluded'}, which the cap counts."
-        )
+    # Overwriting a result would drop its cost from the cap, and a trajectory is the only
+    # record of what the agent did.
+    for leftover in (path, results / "trajectories" / path.name):
+        if leftover.exists():
+            raise SystemExit(
+                f"{leftover} exists: move it into {results / 'excluded'}, "
+                "where the cap still counts it."
+            )
     optimizer = synalinks.WeightSpaceProgrammer(
         language_model=synalinks.LanguageModel(model=model),
         max_evaluations=budget,

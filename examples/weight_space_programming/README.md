@@ -422,8 +422,8 @@ for h in 1 2 3 4; do for s in 0 1 2; do uv run python run_backprop.py --seed $s 
 The LM runs need `OPENAI_API_KEY`. `run_rlm.py` reads the key variable of the model's
 provider: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`. Each run adds up
 the money spent so far, as the cost paragraph above describes, and refuses to start if
-one more run could pass the cap of 32.40 dollars. It never overwrites a result file, so to
-repeat a set, move the earlier LM files into `results/excluded/`, where
+one more run could pass the cap of 32.40 dollars. It never overwrites a result file or a
+trajectory, so to repeat a set, move the earlier LM files into `results/excluded/`, where
 their cost still counts and `report.py` does not read them:
 
 ```bash
