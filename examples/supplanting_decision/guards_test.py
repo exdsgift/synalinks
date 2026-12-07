@@ -55,6 +55,26 @@ class GuardsTest(testing.TestCase):
         with self.assertRaisesRegex(SystemExit, "\\$2.50 spent"):
             guards.check_cap(results, projected_cost=0.51, cap_usd=3.0)
 
+    def test_a_result_moved_to_any_subfolder_keeps_its_cost_in_the_cap(self):
+        results = self._results(decision=0.5)
+        for folder in ("old", "old/older"):
+            (results / folder).mkdir(parents=True, exist_ok=True)
+            (results / folder / "rlm_b25_n64_s0.json").write_text(
+                json.dumps({"cost": 1.0})
+            )
+        # What an agent and a network write is not a result, at any depth.
+        for folder in ("trajectories", "old/networks"):
+            (results / folder).mkdir(parents=True, exist_ok=True)
+            (results / folder / "rlm_b25_n64_s0.json").write_text("[]")
+
+        guards.check_cap(results, projected_cost=0.5, cap_usd=3.0)
+        with self.assertRaisesRegex(SystemExit, "\\$2.50 spent"):
+            guards.check_cap(results, projected_cost=0.51, cap_usd=3.0)
+
+    def test_a_negative_projected_cost_is_refused(self):
+        with self.assertRaisesRegex(SystemExit, "projected cost"):
+            guards.check_cap(self._results(), projected_cost=-1.0, cap_usd=3.0)
+
     def test_the_cap_counts_the_earlier_experiment_and_the_spend_outside_both(self):
         earlier = self._results(rlm_b25_s0=1.0)
         results = Path(self.get_temp_dir()) / "results"

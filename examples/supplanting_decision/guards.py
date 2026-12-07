@@ -30,16 +30,26 @@ def check_api_key(model):
 
 
 def recorded_cost(results):
-    """The cost that the result files of `results` record, and those of the runs it
-    excluded from the report: their money is spent. The files of the other subfolders
-    (trajectories, networks) are not results, and a result of a condition that uses
-    no language model records no cost."""
-    files = [*results.glob("*.json"), *(results / "excluded").glob("*.json")]
+    """The cost that the result files of `results` record, wherever they lie in it: a
+    result moved to a subfolder, or set aside from the report, is money spent. The
+    agent messages and the networks (`trajectories/`, `networks/`) are not results, and
+    a result of a condition that uses no language model records no cost."""
+    files = (
+        f
+        for f in results.rglob("*.json")
+        if not {"trajectories", "networks"} & set(f.relative_to(results).parts)
+    )
     return sum(json.loads(f.read_text()).get("cost", 0) for f in files)
 
 
 def check_cap(results, projected_cost, cap_usd):
-    """Refuse a run that would take the LM spend over `cap_usd`."""
+    """Refuse a run that would take the LM spend over `cap_usd`.
+
+    The check does not cover a run that crashes after its LM calls, which leaves no
+    result file, nor two runs that start at once.
+    """
+    if projected_cost < 0:
+        raise SystemExit(f"The projected cost must not be negative: ${projected_cost}.")
     spent = OUTSIDE_USD + sum(recorded_cost(folder) for folder in (results, *EARLIER))
     if spent + projected_cost > cap_usd:
         raise SystemExit(
