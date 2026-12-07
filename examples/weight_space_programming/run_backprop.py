@@ -23,6 +23,7 @@ import task
 
 LEARNING_RATES = (1e-3, 3e-3, 1e-2)
 EPOCHS = 500
+RESULTS = Path(__file__).parent / "results"
 
 
 def numpy_weights(seed, hidden):
@@ -60,7 +61,7 @@ def accuracy(network, split):
     return float(metrics["accuracy"])
 
 
-def main(seed, hidden):
+def main(seed, hidden, results=RESULTS):
     started = time.perf_counter()
     train, val, test = (arrays(split) for split in task.make_data())
     start = numpy_weights(seed, hidden)
@@ -89,17 +90,19 @@ def main(seed, hidden):
         "validation_accuracy": val_accuracy,
         "wall_seconds": time.perf_counter() - started,
     }
-    path = (
-        Path(__file__).parent / "results" / f"backprop{task.variant(hidden)}_s{seed}.json"
-    )
+    path = results / f"backprop{task.variant(hidden)}_s{seed}.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(result, indent=2))
     print(f"test accuracy {test_accuracy[best]:.3f} at lr {best} -> {path}")
 
 
-if __name__ == "__main__":
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--hidden", type=int, default=task.HIDDEN, help="start units")
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+if __name__ == "__main__":
+    args = parse_args()
     main(args.seed, args.hidden)
