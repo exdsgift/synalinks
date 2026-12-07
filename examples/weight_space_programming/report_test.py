@@ -82,7 +82,7 @@ class ReportTest(testing.TestCase):
         self.assertIn("Budget 25 minus budget 0: +0.300", text)
         self.assertIn("Budget 25 minus random search 25: +0.200", text)
 
-    def test_the_growth_verdict_is_met_when_the_agent_grows_and_clears_the_ceiling(self):
+    def test_the_growth_verdict_is_met_when_the_agent_grows_and_clears_backprop(self):
         text = self._report(**CRITERION_RUNS, **GROWTH_RUNS)
         growth = text.split("## Growth verdict")[1]
 
@@ -91,6 +91,13 @@ class ReportTest(testing.TestCase):
         self.assertIn("Budget 25 minus random search 25: +0.250", growth)
         self.assertIn("Grew in 3 of 3 seeds", growth)
         self.assertIn("Budget 25 minus budget 0: +0.300", text.split("## Growth")[0])
+
+    def test_the_growth_verdict_is_met_when_the_agent_grows_in_exactly_two_seeds(self):
+        text = self._report(parameters=(22, 22, 7), **CRITERION_RUNS, **GROWTH_RUNS)
+        growth = text.split("## Growth verdict")[1]
+
+        self.assertIn("**Met.**", growth)
+        self.assertIn("Grew in 2 of 3 seeds (needs ≥ 2)", growth)
 
     def test_the_growth_verdict_is_not_met_unless_all_three_clauses_hold(self):
         cases = {
