@@ -49,6 +49,7 @@ Tickets 10-24 in [issues/](issues/), one file each, with **Lands in** (pull requ
 
 ## Not yet specified
 
+- Move `synalinks/src/modules/neural/` to `synalinks/src/modules/neural_networks/`, as the organizer asked on Discord (2026-12-07): imports, generated API, the docs directive and the spec. To do after ticket 23's runs; the public names (`synalinks.NeuralNetwork`) do not change.
 - The loader fix for dict-valued variable fields, as its own small PR, if implementation hits it.
 - Small upstream core fixes found in ticket 13: `Module._maybe_build` with a single input (fixed in commit `b8c500b0`, which can go upstream on its own) and `Module.get_build_config` losing the input schema (worked around in `NeuralNetwork`). From ticket 18: `Trainer.fit` (validation) and `Trainer.evaluate` average batch means, so a short last batch weighs as much as a full one (worked around with one batch per split).
 
