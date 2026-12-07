@@ -6,13 +6,13 @@
 
 **Blocked by:** 19 (LM run script with the cost-cap check)
 
-**Status:** ready-for-agent
+**Status:** done (branch `claude/t22-report-8c6b7d`, commits `165d333a` and `689e4b3a`; reviewed by the master on 2026-12-07; not yet merged into `feat/neural-network`)
 
-- [ ] Mean ± standard deviation (ddof = 1) and per-seed test accuracy per condition, cost per LM run, and the verdict as item 23 defines it
-- [ ] The two plots of item 23
-- [ ] Snippets containing `grad`, `lstsq`, `optimize`, `fit(` or `epoch` are listed per trajectory
-- [ ] Optional conditions (budget 10, backprop) may be missing without an error
-- [ ] One runnable check on synthetic result files covers the verdict both ways and the snippet flagging
+- [x] Mean ± standard deviation (ddof = 1) and per-seed test accuracy per condition, cost per LM run, and the verdict as item 23 defines it
+- [x] The two plots of item 23
+- [x] Snippets containing `grad`, `lstsq`, `optimize`, `fit(` or `epoch` are listed per trajectory
+- [x] Optional conditions (budget 10, backprop) may be missing without an error
+- [x] One runnable check on synthetic result files covers the verdict both ways and the snippet flagging
 
 ## Notes from ticket 18 (2026-12-06)
 
