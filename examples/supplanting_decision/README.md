@@ -107,7 +107,9 @@ UCI page.
 ## Results
 
 Every condition ran on commit `c7c2de17`, with `openai/gpt-5.5` for the agent and for the
-`Decision`; later commits change only `report.py` and its test, this README and `results/`. The files are in
+`Decision`, except one run that was redone on commit `5d58998a` (see
+[The excluded run](#the-excluded-run)). The later commits change only `guards.py`,
+`report.py`, their tests, this README and `results/`. The files are in
 [`results/`](results/): one JSON per run, the agent's messages in `results/trajectories/`,
 the network each run ends with in `results/networks/`, and
 [`results/summary.md`](results/summary.md), which `report.py` writes.
@@ -118,16 +120,16 @@ the network each run ends with in `results/networks/`, and
 | WSP, budget 0, N = 64 | 3 | 0.922 ± 0.003 | 0.912 ± 0.008 | s0 0.920, s1 0.920, s2 0.925 |
 | WSP, budget 25, N = 16 | 3 | 0.807 ± 0.158 | 0.761 ± 0.226 | s0 0.625, s1 0.890, s2 0.905 |
 | WSP, budget 25, N = 64 | 3 | 0.905 ± 0.018 | 0.905 ± 0.011 | s0 0.925, s1 0.890, s2 0.900 |
-| WSP, budget 25, N = 256 | 3 | 0.918 ± 0.016 | 0.917 ± 0.010 | s0 0.900, s1 0.925, s2 0.930 |
+| WSP, budget 25, N = 256 | 3 | 0.933 ± 0.010 | 0.928 ± 0.015 | s0 0.945, s1 0.925, s2 0.930 |
 | Backprop, N = 16 | 3 | 0.722 ± 0.138 | 0.648 ± 0.216 | s0 0.625, s1 0.880, s2 0.660 |
 | Backprop, N = 64 | 3 | 0.887 ± 0.029 | 0.858 ± 0.040 | s0 0.875, s1 0.920, s2 0.865 |
 | Backprop, N = 256 | 3 | 0.913 ± 0.028 | 0.891 ± 0.036 | s0 0.900, s1 0.945, s2 0.895 |
 | Backprop, N = 369 | 3 | 0.915 ± 0.015 | 0.889 ± 0.021 | s0 0.915, s1 0.930, s2 0.900 |
 
 The standard deviation is the sample one (ddof = 1). Answering "benign" every time scores
-0.625 on the test set. **One run is contaminated:** WSP, budget 25, N = 256, seed 0
-loaded the dataset in its sandbox (see [What the agent did](#what-the-agent-did)). The
-criterion does not use N = 256, and no other run loaded anything.
+0.625 on the test set. One run, WSP budget 25 at N = 256 and seed 0, was run twice: the
+first loaded the dataset in its sandbox and is excluded, the table holds the rerun (see
+[The excluded run](#the-excluded-run)). The criterion does not use N = 256.
 
 **Verdict: met.**
 - Budget 25 minus backprop at N = 16: **+0.085**, against the ≥ 0 required.
@@ -141,8 +143,9 @@ What the numbers say, and do not say:
   scores 0.905 against the `Decision`'s 0.945.
 - **The domain prior does the work, the evaluations do not.** Budget 0 scores 0.922 at
   N = 64, above budget 25 (0.905). With no score and no labelled row to look at, the agent
-  wrote a good rule from the field descriptions alone. Evaluating candidates on 32
-  training rows did not improve it.
+  wrote a good rule from the field descriptions alone, or from what it remembers of this
+  public dataset (see the limits). Evaluating candidates on 32 training rows did not
+  improve it.
 - **The gap at N = 16 is one seed.** The +0.085 comes from seed 2, where backprop reaches
   0.660 and the agent 0.905. Seed 1 is a tie (0.880 against 0.890), and seed 0 is 0.625
   for both (see below).
@@ -157,7 +160,7 @@ What the numbers say, and do not say:
 | WSP, budget 0, N = 64 | 0.00 | 2.4 | 0.1141 | 92 |
 | WSP, budget 25, N = 16 | 0.00 | 2.5 | 0.0671 | 49 |
 | WSP, budget 25, N = 64 | 0.00 | 2.4 | 0.2140 | 150 |
-| WSP, budget 25, N = 256 | 0.00 | 1.8 | 0.3060 | 215 |
+| WSP, budget 25, N = 256 | 0.00 | 1.8 | 0.2696 | 202 |
 | Backprop, any N | 0.00 | n/a | 0.0000 | 5 to 9 |
 
 - **A prediction.** The `Decision` costs $0.014 and 7.5 s, the network nothing and 2 to
@@ -166,8 +169,8 @@ What the numbers say, and do not say:
 - **The training.** A budget 25 run costs $0.07 to $0.36. At N = 64, $0.21 on average buys
   a network that costs nothing to run, and the `Decision` costs that much after about 15
   predictions.
-- **The whole experiment** used $4.91: $2.80 for the `Decision` (166k prompt and 66k
-  completion tokens) and $2.10 for the 12 agent runs.
+- **The whole experiment** used $5.14: $2.80 for the `Decision` (166k prompt and 66k
+  completion tokens) and $2.34 for the 13 agent runs, the excluded one ($0.35) included.
 
 ### What the agent did
 
@@ -178,7 +181,10 @@ ReLU units around a threshold. Malignant is output unit 0.
   the fractal dimension), and answered "malignant" when it is above a threshold. Every
   weight is positive: bigger and more irregular nuclei push toward malignant. The terms
   are of the same order across the documented ranges of the fields, and the threshold is
-  about half of their sum. This is the prior at work, with no score to look at.
+  about half of their sum. This is the prior at work, with no score to look at. Seed 0
+  writes "raw WDBC mean measurements" in a comment, and seed 1 "the Wisconsin breast-cancer
+  data" and a threshold "midway between known benign and malignant class means": the
+  description names neither.
 - **Budget 25, N = 16.** Seeds 1 and 2 kept one field: "malignant when the mean number of
   concave points is above 0.05" (seed 1) and "above 0.06" (seed 2). With 8 training rows,
   it picked the threshold among a few evaluated.
@@ -189,36 +195,66 @@ ReLU units around a threshold. Malignant is output unit 0.
   above 22. Seed 1: concave points above 0.05. Seed 2: malignant when the perimeter is
   above 100, or the radius above 15, or the concave points above 0.05 (three soft steps
   added up).
-- **Budget 25, N = 256.** Seed 1: a linear score on the first eight fields. Seed 2: a
-  combination of the texture and the concave points. **Seed 0** is the contaminated run:
-  two of its snippets ran `from sklearn.datasets import load_breast_cancer` in the sandbox
-  and scored hand-written rules on all 569 rows, test rows included. It then submitted
-  "concave points above 0.05 or area above 700", one of those rules (0.900 on the test
-  set). These runs ran in a Linux container, where the sandbox imports the packages
-  installed in the environment. scikit-learn is one of them, as a dependency of mlflow,
-  and it bundles this dataset.
+- **Budget 25, N = 256.** Seed 0: malignant when `area / 300 + concave points / 0.03` is
+  above 3.67, a rule on two fields that is the same as "(concave points − 0.05) / 0.03 +
+  (area − 600) / 300 above 0", and it scores 0.945, as the `Decision` does. Seed 1: a
+  linear score on the first eight fields. Seed 2: a combination of the texture and the
+  concave points. The comments of seeds 0 and 1 hold the mean of each field in each class,
+  for example `radius 17.46 vs 12.15` and `area 978 vs 463`. They are the means of the
+  569 rows of the dataset, which the agent never saw.
 
-Every other run imported `json`, `copy`, `math`, `pprint`, `statistics` and NumPy only.
-All 12 trajectories were searched for imports and for the keywords below, and three
-(N = 16 seed 0, N = 64 seed 0, N = 256 seed 0) were read in full. `report.py` now flags
-`sklearn`, `datasets` and `csv` too.
+All 12 runs of the table imported `json`, `copy`, `math`, `pprint`, `statistics` and NumPy
+only: the imports of every snippet were parsed. None uses Keras. The 12 trajectories were
+also searched for the keywords below, and four (N = 16 seed 0, N = 64 seed 0, N = 256
+seeds 0 and 1) were read in full. `report.py` flags `sklearn`, `datasets` and `csv` too.
+
+### The excluded run
+
+The first WSP run at budget 25, N = 256 and seed 0 (0.900, $0.35) ran
+`from sklearn.datasets import load_breast_cancer` in two snippets and scored hand-written
+rules on all 569 rows, test rows included. The sandbox imports the packages installed in
+the environment, and scikit-learn is one of them, as a dependency of mlflow; it bundles
+this dataset. No other run did it. The run is excluded: its three files are in
+[`results/excluded/`](results/excluded/), `report.py` ignores that folder, and the cap
+check keeps counting its cost.
+
+The same run was redone, with the same model, seed and data, in an environment where
+scikit-learn is not installed. It is the N = 256 seed 0 run of the table, and it cost $0.24.
+The environment is the one of [Rerun](#rerun), with the `neural` extra installed without
+scikit-learn, in a volume of its own. From the repository root:
+
+```bash
+docker run --rm -it --privileged --env OPENAI_API_KEY -v "$PWD":/work -w /work -v wsp-nosk-venv:/opt/venv -e UV_PROJECT_ENVIRONMENT=/opt/venv python:3.13 bash -c "apt-get update && apt-get install -y fuse3 && pip install uv && uv sync --extra neural --no-install-package scikit-learn && cd examples/supplanting_decision && bash"
+```
+
+and then, in that shell:
+
+```bash
+python run_rlm.py --budget 25 --n 256 --seed 0 --model openai/gpt-5.5 --projected-cost 1.00 --cap-usd 32.40
+```
+
+It was checked before the run, from inside the sandbox, with a scripted agent: `import
+sklearn` raises `ModuleNotFoundError`, a connection to an address and the lookup of
+`archive.ics.uci.edu` both fail ("Network is unreachable", "Temporary failure in name
+resolution"), and the CSV is not visible. The other 11 runs of the table ran with
+scikit-learn installed, and none of them imported it.
 
 ### Snippets flagged for manual review
 
 `report.py` flags any snippet that contains `grad`, `lstsq`, `optimize`, `fit(`, `epoch`,
-`sklearn`, `datasets` or `csv`. It flagged the 2 snippets of the contaminated run, and
-nothing else. The search found no training of a network: the agent writes weights from
-rules and evaluates them.
+`sklearn`, `datasets` or `csv`. It flags nothing in the 12 runs of the table; it flagged the
+2 snippets of the excluded run when that run was still in the table. The search found no
+training of a network: the agent writes weights from rules and evaluates them.
 
 ## Limits
 
-- **One run loaded the data.** See above. It was not rerun: that needs an environment
-  where scikit-learn cannot be imported. Its result is kept, flagged, and counts in the
-  cost cap.
-- **The prior may be recall.** The description never names the dataset, yet one budget 0
-  run writes "Wisconsin breast-cancer data" in a comment: a model that recognizes this
-  public dataset may remember its thresholds, such as 0.05 for the concave points. The
-  experiment cannot tell reading the field descriptions from remembering the dataset.
+- **The prior is partly recall.** The description never names the dataset, yet 4 of the
+  12 runs name it or write down its class means, which match the rows to the digits shown:
+  two of the three budget 0 runs, and two of the three runs at N = 256. The model remembers
+  this public dataset and its statistics. The runs of the criterion at N = 16 and N = 64
+  show no such trace, but the experiment cannot tell reading the field descriptions from
+  remembering the dataset. A dataset the model cannot have seen, or fields with their
+  names and descriptions hidden, would.
 - **The test set is small.** 200 rows: one accuracy near 0.9 has a standard error of
   about 0.02, and the criterion's margin to the `Decision` is 0.05. Three seeds are few,
   and the runs at N = 16 span 0.625 to 0.905.
@@ -246,8 +282,8 @@ rules and evaluates them.
 
 ## How the language model was used
 
-- **Every LM run:** `openai/gpt-5.5` through litellm, for the 12 agent runs and for the 200
-  calls of the `Decision`.
+- **Every LM run:** `openai/gpt-5.5` through litellm, for the 13 agent runs (the excluded
+  one included) and for the 200 calls of the `Decision`.
 - **Inside the sandbox:** the agent writes Python snippets that run there, and calls
   `propose`, `evaluate` and `submit` as host tools.
 - **None in the network and in backprop:** a prediction of the network, and the whole of
@@ -273,8 +309,9 @@ The language model runs read the key variable of the model's provider: `OPENAI_A
 `results/` and in
 [`../weight_space_programming/results/`](../weight_space_programming/results/), and the
 $1.90 spent outside both, and refuses to start if one more run could pass the cap. It
-never overwrites a result file, so move `results/` aside first. The cap of the whole
-hackathon is 30 euros, which is $32.40.
+never overwrites a result file, so move `results/` aside first. A result moved to
+`results/excluded/` keeps counting. The cap of the whole hackathon is 30 euros, which is
+$32.40.
 
 ```bash
 uv run python run_decision.py --model openai/gpt-5.5 --projected-cost 3.00 --cap-usd 32.40
