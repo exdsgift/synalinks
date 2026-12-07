@@ -204,10 +204,14 @@ evaluations.
 
 The 9 runs of the registered set cost $1.47. Budget 50 cost $0.74 more and the growth set
 $0.64. The cap for the whole experiment was €30, which is $32.40 at the ECB reference
-rate of 1.0801 USD per EUR. The pilot, the development runs and the first full set cost
-$1.90 more, so the registered set used `--cap-usd 30.48` and the extras `--cap-usd 30.50`.
-Another example shares the cap: before each growth run, its recorded spending was
-subtracted from `--cap-usd`.
+rate of 1.0801 USD per EUR, and the supplanting demo in `examples/supplanting_decision`
+shares it. `run_rlm.py` enforces it: it adds the cost that the result files record in
+`results/` (subfolders included, so `results/excluded/` counts) and in the demo's
+`results/`, plus the $1.90 that the pilot, the development runs and the first full set
+cost outside both, and refuses a run that would pass `--cap-usd`, which defaults to
+32.40. These runs started before the check counted the other folder and the $1.90: the
+registered set used `--cap-usd 30.48`, the extras `--cap-usd 30.50`, and before each
+growth run the demo's recorded spending was subtracted from it by hand.
 
 ![Cost per LM run](results/cost.png)
 
@@ -417,12 +421,15 @@ for h in 1 2 3 4; do for s in 0 1 2; do uv run python run_backprop.py --seed $s 
 
 The LM runs need `OPENAI_API_KEY`. `run_rlm.py` reads the key variable of the model's
 provider: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`. Each run adds up
-the cost already recorded in `results/` and refuses to start if one more run could pass
-the cap. It never overwrites a result file, so move `results/` aside first.
+the money spent so far, as the cost paragraph above describes, and refuses to start if
+one more run could pass the cap of 32.40 dollars. It never overwrites a result file, so to
+repeat a set, move the earlier LM files into `results/excluded/`, where
+their cost still counts and `report.py` does not read them:
 
 ```bash
-for b in 0 10 25 50; do for s in 0 1 2; do uv run python run_rlm.py --budget $b --seed $s --model openai/gpt-5.5 --projected-cost 1.00 --cap-usd 32.40; done; done
-for s in 0 1 2; do uv run python run_rlm.py --budget 25 --seed $s --hidden 1 --model openai/gpt-5.5 --projected-cost 1.00 --cap-usd 32.40; done
+mkdir -p results/excluded && mv results/rlm_*.json results/trajectories results/excluded/
+for b in 0 10 25 50; do for s in 0 1 2; do uv run python run_rlm.py --budget $b --seed $s --model openai/gpt-5.5 --projected-cost 1.00; done; done
+for s in 0 1 2; do uv run python run_rlm.py --budget 25 --seed $s --hidden 1 --model openai/gpt-5.5 --projected-cost 1.00; done
 uv run python report.py
 ```
 

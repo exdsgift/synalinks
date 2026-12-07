@@ -1,11 +1,13 @@
 """The LM condition: a `RecursiveLanguageModelAgent` writes the weights.
 
     python run_rlm.py --budget {0,10,25,50} --seed N --model <provider>/<id>
-        --projected-cost USD --cap-usd USD [--hidden UNITS]
+        --projected-cost USD [--cap-usd USD] [--hidden UNITS]
 
 It reads the API key from the variable `API_KEY_VARIABLES` names for the model's
-provider, and refuses to start when the cost of the earlier runs plus
-`--projected-cost` would exceed `--cap-usd`. The result goes to
+provider, and refuses to start when the money spent so far plus `--projected-cost`
+would exceed `--cap-usd`, the 32.40 dollars of the hackathon. What counts as spent is
+the cost that the result files of this folder and of the supplanting demo's record,
+plus the 1.90 dollars outside both. The result goes to
 `results/rlm_b<budget>_s<seed>.json` and the agent's messages to
 `results/trajectories/rlm_b<budget>_s<seed>.json`. A start with `--hidden` other than
 the default 8 units writes `rlm_h<units>_b<budget>_s<seed>.json` instead.
@@ -30,6 +32,13 @@ API_KEY_VARIABLES = {
     "openai": "OPENAI_API_KEY",
 }
 RESULTS = Path(__file__).parent / "results"
+# The cap of the hackathon, 30 euros at the ECB reference rate of 1.0801 USD per EUR, is
+# shared with the supplanting demo, whose `results/` folder records what it spent.
+CAP_USD = 32.40
+EARLIER = (Path(__file__).parent.parent / "supplanting_decision" / "results",)
+# Spent outside both `results/` folders: the pilot, the development runs and the first
+# full set of this experiment.
+OUTSIDE_USD = 1.90
 
 
 def check_api_key(model):
@@ -43,9 +52,28 @@ def check_api_key(model):
         raise SystemExit(f"Set {variable} to your `{provider}` API key.")
 
 
+def recorded_cost(results):
+    """The cost that the result files of `results` record, wherever they lie in it: a
+    result moved to a subfolder, or set aside from the report, is money spent. The
+    agent messages (`trajectories/`) are not results, and a result of a condition that
+    uses no language model records no cost."""
+    files = (
+        f
+        for f in results.rglob("*.json")
+        if not {"trajectories", "networks"} & set(f.relative_to(results).parts)
+    )
+    return sum(json.loads(f.read_text()).get("cost", 0) for f in files)
+
+
 def check_cap(results, projected_cost, cap_usd):
-    """Refuse a run that would take the LM spend over `cap_usd`."""
-    spent = sum(json.loads(f.read_text())["cost"] for f in results.glob("rlm_*.json"))
+    """Refuse a run that would take the LM spend over `cap_usd`.
+
+    The check does not cover a run that crashes after its LM calls, which leaves no
+    result file, nor two runs that start at once.
+    """
+    if projected_cost < 0:
+        raise SystemExit(f"The projected cost must not be negative: ${projected_cost}.")
+    spent = OUTSIDE_USD + sum(recorded_cost(folder) for folder in (results, *EARLIER))
     if spent + projected_cost > cap_usd:
         raise SystemExit(
             f"Refusing to run: ${spent:.2f} spent plus ${projected_cost:.2f} projected "
@@ -65,7 +93,9 @@ async def main(
     check_api_key(model)
     check_cap(results, projected_cost, cap_usd)
     if path.exists():  # overwriting it would drop its cost from the spend of the cap
-        raise SystemExit(f"{path} exists: delete it, or rename it keeping `rlm_` first.")
+        raise SystemExit(
+            f"{path} exists: set it aside in {results / 'excluded'}, which the cap counts."
+        )
     optimizer = synalinks.WeightSpaceProgrammer(
         language_model=synalinks.LanguageModel(model=model),
         max_evaluations=budget,
@@ -98,7 +128,7 @@ async def main(
     print(f"test accuracy {accuracy:.3f}, cost ${result['cost']:.4f} -> {path}")
 
 
-if __name__ == "__main__":
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -111,8 +141,12 @@ if __name__ == "__main__":
     )
     parser.add_argument("--hidden", type=int, default=task.HIDDEN, help="start units")
     parser.add_argument("--projected-cost", type=float, required=True, help="USD per run")
-    parser.add_argument("--cap-usd", type=float, required=True)
-    args = parser.parse_args()
+    parser.add_argument("--cap-usd", type=float, default=CAP_USD)
+    return parser.parse_args(argv)
+
+
+if __name__ == "__main__":
+    args = parse_args()
     asyncio.run(
         main(
             args.budget,
