@@ -91,7 +91,27 @@ try:
     from mirage import MountMode
     from mirage import Workspace
     from mirage.bridge.sync import run_async_from_sync
+    from mirage.policy import Deny
+    from mirage.policy import Policy
     from mirage.types import PathSpec
+
+    class CutNetworkPolicy(Policy):
+        """Refuse Mirage's host-side network commands in a cut-network sandbox.
+
+        Mirage's shell runs ``curl`` and ``wget`` in the host process, outside
+        the confined child's network namespace, so without this a confined
+        sandbox whose network is cut (or limited to ``allowed_hosts``) could
+        still reach any host, loopback and cloud metadata included.
+        """
+
+        async def pre_command(self, ctx):
+            if ctx.command in HOST_NETWORK_COMMANDS:
+                return Deny(
+                    "network is cut in this sandbox (use http_fetch when "
+                    "allowed_hosts is set)"
+                )
+            return None
+
 except (ImportError, OSError):  # pragma: no cover - mirage genuinely unusable
     # Kept as a backstop so an unusable mirage degrades to a clear error at
     # construction time rather than breaking `import synalinks`.
@@ -101,6 +121,7 @@ except (ImportError, OSError):  # pragma: no cover - mirage genuinely unusable
     Workspace = None
     run_async_from_sync = None
     PathSpec = None
+    CutNetworkPolicy = None
 
 
 DEFAULT_MOUNT = "/"
@@ -176,6 +197,51 @@ def release_mountpoint(path: Optional[str]) -> None:
         pass
 
 
+def fuse_loops(ws) -> list:
+    """The event loops serving a Mirage workspace's FUSE mounts, to stop on close.
+
+    Mirage (0.0.8) gives each mount a ``MirageFS`` that runs a loop of its own
+    on a daemon thread, forever: unmounting leaves the thread and the loop (an
+    epoll handle and a socket pair) behind, one per sandbox. They are reached
+    through Mirage's private state, so any change there yields none rather
+    than an error. Collect them before closing the workspace; the managers go
+    with it.
+    """
+    loops = []
+    try:
+        managers = list(ws._kernel_mounts._managers.values())
+    except Exception:  # noqa: BLE001 - Mirage's internals, not a contract
+        return loops
+    for manager in managers:
+        args = getattr(getattr(manager, "_thread", None), "_args", None) or ()
+        loop = getattr(args[1], "_loop", None) if len(args) > 1 else None
+        if isinstance(loop, asyncio.AbstractEventLoop):
+            loops.append(loop)
+    return loops
+
+
+def stop_loops(loops, timeout: float = 2.0) -> None:
+    """Stop and close loops running on threads of their own (`fuse_loops`).
+
+    Never raises.
+    """
+    for loop in loops:
+        try:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(loop.stop)
+        except Exception:  # noqa: BLE001 - already closed
+            pass
+    deadline = time.monotonic() + timeout
+    for loop in loops:
+        while loop.is_running() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        try:
+            if not loop.is_running() and not loop.is_closed():
+                loop.close()
+        except Exception:  # noqa: BLE001 - teardown must not raise
+            pass
+
+
 def sync_close_workspace(ws) -> None:
     """Release a Mirage workspace's FUSE mount, from any context, never raising.
 
@@ -195,6 +261,7 @@ def sync_close_workspace(ws) -> None:
     """
     if ws is None:
         return
+    serving = fuse_loops(ws)
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -219,6 +286,7 @@ def sync_close_workspace(ws) -> None:
         except Exception:  # noqa: BLE001 - teardown must not raise
             pass
     release_mountpoint(getattr(ws, "synalinks_mountpoint", None))
+    stop_loops(serving)
 
 
 def finalize_workspace(state: dict) -> None:
@@ -323,6 +391,9 @@ def confine_shell_python(ws, vm: Optional[Dict[str, Any]] = None) -> bool:
 # the namespace/seccomp prologue to every ``python3`` the shell spawns, exactly
 # as ``run_code``'s own bootstrap self-confines.
 DEFAULT_RUNTIMES = ("local",)
+
+# Mirage shell commands that open connections from the host process.
+HOST_NETWORK_COMMANDS = frozenset({"curl", "wget"})
 
 # Runtimes that keep execution inside a sandbox of Mirage's own: ``monty`` (a
 # Rust interpreter with "no host filesystem, environment, or network access"),
@@ -987,8 +1058,9 @@ class MirageSandbox(Sandbox):
             tools), the host filesystem is hidden, and the network is cut.
             Rootless, in-process: no container runtime. Requires ``/dev/fuse``
             and unprivileged user namespaces (on macOS: macFUSE and
-            libsandbox); on an unsupported host it is disabled with a
-            ``RuntimeWarning`` (graceful fallback). **Defaults to ``True``**
+            libsandbox); on an unsupported host it raises, unless
+            ``require_confinement=False``, which warns (``RuntimeWarning``)
+            and runs unconfined. **Defaults to ``True``**
             (secure by default): a plain ``MirageSandbox()`` is confined +
             syscall-filtered + network-cut, and refuses to run where it cannot
             confine. Pass ``confine=False`` to opt out (e.g. when the code must
@@ -1013,7 +1085,8 @@ class MirageSandbox(Sandbox):
         confine_network (bool): Optional. Keep **full** network access inside a
             confined run (skip the network namespace). All-or-nothing and not
             filtered; prefer ``allowed_hosts`` for restricted egress. Defaults
-            to ``False`` (no network).
+            to ``False`` (no network), which also refuses the shell's ``curl``
+            and ``wget``: Mirage runs them in the host process, outside the cut.
         allowed_hosts (list): Optional. Egress allowlist. When set, a host-
             mediated ``http_fetch`` tool is bound that reaches only these hosts
             (exact, or ``*.example.com`` for subdomains + apex; redirects are
@@ -1162,8 +1235,7 @@ class MirageSandbox(Sandbox):
 
         # Confinement: when enabled, ``run_code`` executes the snippet in a fresh
         # user/mount/net namespace pivoted into the FUSE-mounted virtual
-        # filesystem (no host fs, no network). Gated on platform support; on an
-        # unsupported host it is disabled with a warning (graceful fallback).
+        # filesystem (no host fs, no network). Gated on platform support.
         self.confine = bool(confine)
         # Whether ``run_bash``'s ``python3`` carries the confinement prologue.
         # False until the patch actually installs, so the runtime guard below
@@ -1401,11 +1473,14 @@ class MirageSandbox(Sandbox):
             # the same ``MirageFS`` a host FUSE mount would run.
             from mirage.fuse.fs import MirageFS
 
-            self.vm["fs"] = MirageFS(ws.fs, root_prefix=DEFAULT_MOUNT)
+            self.vm["fs"] = MirageFS(ws.vfs, root_prefix=DEFAULT_MOUNT)
         if self.confine:
             # Each workspace has its own runtime instances, so every new one
             # (construction, reset, heal, fork) needs its ``python3`` wrapped.
             self.run_python_patched = confine_shell_python(ws, self.vm)
+            if not self.confine_network:
+                # ``Workspace.copy`` drops coded policies, so each workspace gets its own.
+                ws.policies.add(CutNetworkPolicy())
         if not self.require_confinement:
             return
         if not self.fuse_mountpoint and self.backend == "namespaces":
@@ -1514,9 +1589,12 @@ class MirageSandbox(Sandbox):
 
         Host-safe: contents are read once and written into the virtual
         filesystem, so subsequent writes/edits never touch the real directory.
-        Returns ``{vpath: text}`` of what was loaded (the branch base).
+        Returns ``{vpath: text}`` of what was loaded (the branch base). A file
+        the mount refuses (its capacity reached, say) is left out of it, so
+        `diff` never reports it deleted; a warning says how many.
         """
         base: Dict[str, str] = {}
+        refused: List[str] = []
         root = os.path.abspath(workdir)
         if not os.path.isdir(root):
             return base
@@ -1531,8 +1609,18 @@ class MirageSandbox(Sandbox):
                 except OSError:
                     continue
                 vpath = "/" + os.path.relpath(host, root).replace(os.sep, "/")
-                run_async_from_sync(self.write(vpath, data))
+                error = run_async_from_sync(self.write(vpath, data))
+                if error is not None:
+                    refused.append(f"{vpath} ({error})")
+                    continue
                 base[vpath] = data.decode("utf-8", errors="replace")
+        if refused:
+            warnings.warn(
+                f"{len(refused)} file(s) of the workdir were not seeded, and "
+                f"are not in the branch base: {', '.join(refused[:3])}"
+                + (", ..." if len(refused) > 3 else ""),
+                stacklevel=2,
+            )
         return base
 
     def ensure_state_path(self) -> str:
@@ -1825,6 +1913,7 @@ class MirageSandbox(Sandbox):
     ) -> Execution:
         import dill
 
+        self.ensure_running()
         if context is not None and language is not None:
             raise InvalidArgumentException(
                 "You can provide context or language, but not both at the same time."
@@ -2174,6 +2263,14 @@ class MirageSandbox(Sandbox):
         # Release the current workspace's FUSE mount before replacing it;
         # otherwise every ``reset`` leaks a mount until ``mount_max`` is hit.
         sync_close_workspace(getattr(self, "workspace", None))
+        # A Workspace over the same RAMVFS keeps its files: mount a fresh one.
+        resources = {}
+        for prefix, value in self.resources.items():
+            resource, *mode = value if isinstance(value, tuple) else (value,)
+            if isinstance(resource, RAMVFS):
+                resource = RAMVFS()
+            resources[prefix] = (resource, *mode) if mode else resource
+        self.resources = resources
         self.set_workspace(self.new_workspace(), when=" after reset")
         self.fork_base = self.seed_from_workdir(self.workdir) if self.workdir else {}
 
@@ -2231,17 +2328,13 @@ class MirageSandbox(Sandbox):
 
     async def release(self) -> None:
         """Release the FUSE mount, workspace and host state (for ``kill``)."""
-        await self.aclose()
-
-    async def aclose(self) -> None:
-        """Async release of the workspace and host state directory."""
-        self.killed = True
-        Sandbox.live_sandboxes.pop(self.identifier, None)
         self.discard_state()
         ws = getattr(self, "workspace", None)
         if ws is not None:
+            serving = fuse_loops(ws)
             await maybe_await(ws.close())
             release_mountpoint(getattr(ws, "synalinks_mountpoint", None))
+            stop_loops(serving)
         rmtree(getattr(self, "hostdir", None))
         self.disarm_finalizer()
 
@@ -2253,8 +2346,7 @@ class MirageSandbox(Sandbox):
         ``remove_fuse_mount`` when a loop is already running, and via the full async
         ``close`` otherwise. Teardown never raises.
         """
-        self.killed = True
-        Sandbox.live_sandboxes.pop(getattr(self, "identifier", None), None)
+        super().close()
         self.discard_state()
         sync_close_workspace(getattr(self, "workspace", None))
         rmtree(getattr(self, "hostdir", None))
@@ -2432,7 +2524,7 @@ class MirageSandbox(Sandbox):
                 # child, so a confined fork keeps the same allowlisted capabilities.
                 child.functions = dict(self.functions)
                 child.rlimits = dict(self.rlimits)
-                ws = resolve_sync(self.workspace.copy())
+                ws = await self.workspace.copy()
                 # ``copy`` rebuilds through Mirage's ``_from_state``, which drops the
                 # runtime world; without this the child's ``python3`` is not CPython.
                 adopt_runtimes(
@@ -2471,6 +2563,20 @@ class MirageSandbox(Sandbox):
             except Exception as exc:  # noqa: BLE001 - E2B reports per-child failures
                 children.append(exc)
         return children
+
+    async def snapshot(self) -> "ForkSnapshot":
+        """What `diff`, `patch` and `merge` read of this sandbox, kept after it is closed.
+
+        A forked child (a subagent's branch) is closed as soon as its work is
+        done; its snapshot is reviewed and merged in its place:
+        ``parent.merge(await child.snapshot(), ...)`` applies what
+        ``parent.merge(child, ...)`` would, REPL adoption included.
+        """
+        return ForkSnapshot(
+            fork_base=dict(self.fork_base or {}),
+            tree=await self.read_tree(),
+            state=self.read_state_bytes(),
+        )
 
     def diff(self) -> dict:
         """Filesystem changes this sandbox made relative to its branch base.
@@ -2741,9 +2847,9 @@ class MirageSandbox(Sandbox):
     async def read_image(self, path: str) -> dict:
         """Look at an image file from the mounted virtual filesystem.
 
-        Reach for this to see an image, e.g. a chart a script saved: it is
-        shown to you with the result. A large image is scaled down to what
-        you can read.
+        Reach for this to see an image, e.g. a chart a script saved with
+        `plt.savefig`: it is shown to you with the result. A large image is
+        scaled down to what you can read.
 
         Args:
             path (str): Absolute virtual path of the image, e.g.
@@ -2938,3 +3044,28 @@ class MirageSandbox(Sandbox):
         if content is None:
             return {"error": f"file not found: {path}"}
         return await self.run_python_code(content)
+
+
+class ForkSnapshot:
+    """A closed fork's branch, as `MirageSandbox.snapshot` keeps it.
+
+    Its base, its files and its REPL state.
+
+    It answers what `diff`, `patch` and `merge` read of a sandbox, so a
+    subagent's sandbox can be closed the moment the subagent finishes and its
+    branch still be reviewed and merged.
+    """
+
+    def __init__(self, fork_base, tree, state=None):
+        self.fork_base = fork_base
+        self.tree = tree
+        self.state = state
+
+    async def read_tree(self) -> Dict[str, str]:
+        return dict(self.tree)
+
+    def read_state_bytes(self) -> Optional[bytes]:
+        return self.state
+
+    diff = MirageSandbox.diff
+    patch = MirageSandbox.patch

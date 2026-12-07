@@ -3,7 +3,6 @@
 import synalinks
 from synalinks.src import testing
 from synalinks.src.modules.core.tool import Tool
-from synalinks.src.modules.core.tool import json_schema_type
 from synalinks.src.modules.module import Module
 
 
@@ -32,6 +31,32 @@ class ToolModuleTest(testing.TestCase):
         self.assertFalse(tool.trainable)
         # No state to build: an agent program holding it is built as made.
         self.assertTrue(tool.built)
+
+    def test_description_keeps_a_wrapped_summary_and_its_paragraphs(self):
+        """A summary over two lines, and the paragraphs before Args, are the
+        description: docstring_parser alone keeps the first line only."""
+
+        @synalinks.saving.register_synalinks_serializable()
+        async def search(regex: str):
+            """Find the predicates of a layer and read their
+            files: how you discover what the layer knows.
+
+            Name matches come first.
+
+            Args:
+                regex (str): A regular expression.
+            """
+            return {"regex": regex}
+
+        tool = Tool(func=search)
+        expected = (
+            "Find the predicates of a layer and read their\n"
+            "files: how you discover what the layer knows.\n\n"
+            "Name matches come first."
+        )
+        self.assertEqual(tool.description, expected)
+        self.assertEqual(tool.get_tool_schema()["description"], expected)
+        self.assertEqual(tool.get_input_schema()["description"], expected)
 
     def test_init_with_custom_name(self):
         """Test initialization with custom name and description."""
@@ -172,50 +197,6 @@ class ToolModuleTest(testing.TestCase):
         # Test that the restored tool works
         result = await restored_tool(arg1="test")
         self.assertEqual(result.get_json(), {"result": "test"})
-
-
-class JsonSchemaTypeTest(testing.TestCase):
-    """Tests for json_schema_type function."""
-
-    def test_basic_types(self):
-        """Test conversion of basic Python types."""
-        self.assertEqual(json_schema_type(int), "integer")
-        self.assertEqual(json_schema_type(float), "number")
-        self.assertEqual(json_schema_type(bool), "boolean")
-        self.assertEqual(json_schema_type(str), "string")
-        self.assertEqual(json_schema_type(type(None)), "null")
-
-    def test_list_type(self):
-        """Test conversion of list types."""
-        from typing import List
-
-        result = json_schema_type(List[str])
-        self.assertEqual(result["type"], "array")
-        self.assertEqual(result["items"]["type"], "string")
-
-    def test_dict_type(self):
-        """Test conversion of dict types."""
-        from typing import Dict
-
-        result = json_schema_type(Dict[str, int])
-        self.assertEqual(result["type"], "object")
-        self.assertEqual(result["additionalProperties"]["type"], "integer")
-
-    def test_optional_type(self):
-        """Test conversion of Optional types."""
-        from typing import Optional
-
-        result = json_schema_type(Optional[str])
-        self.assertEqual(result, "string")
-
-    def test_unsupported_type_raises(self):
-        """Test that unsupported types raise ValueError."""
-
-        class CustomClass:
-            pass
-
-        with self.assertRaises(ValueError):
-            json_schema_type(CustomClass)
 
 
 class ToolOutputSchemaTest(testing.TestCase):

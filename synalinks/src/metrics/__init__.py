@@ -91,7 +91,10 @@ from synalinks.src.metrics.lm_metrics import AvgRewardLatency
 from synalinks.src.metrics.lm_metrics import AvgRewardOutputTokensPerCall
 from synalinks.src.metrics.lm_metrics import AvgRewardReasoningTokensPerCall
 from synalinks.src.metrics.lm_metrics import AvgRewardTotalTokensPerCall
+from synalinks.src.metrics.lm_metrics import AvgTimeToFirstToken
+from synalinks.src.metrics.lm_metrics import AvgTimeToLastToken
 from synalinks.src.metrics.lm_metrics import AvgTotalTokensPerCall
+from synalinks.src.metrics.lm_metrics import AvgTrajectoryTimeToFirstToken
 from synalinks.src.metrics.lm_metrics import CacheCreationTokens
 from synalinks.src.metrics.lm_metrics import CachedTokens
 from synalinks.src.metrics.lm_metrics import CacheHitRate
@@ -153,6 +156,7 @@ from synalinks.src.metrics.program_metrics import ProgramOperationalMetric
 from synalinks.src.metrics.reduction_metrics import Mean
 from synalinks.src.metrics.reduction_metrics import MeanMetricWrapper
 from synalinks.src.metrics.reduction_metrics import Sum
+from synalinks.src.metrics.regression_metrics import CosineSimilarity
 from synalinks.src.saving import serialization_lib
 from synalinks.src.utils.naming import to_snake_case
 
@@ -162,6 +166,8 @@ ALL_OBJECTS = {
     Mean,
     MeanMetricWrapper,
     Sum,
+    # Regression
+    CosineSimilarity,
     # Accuracy
     Accuracy,
     BinaryAccuracy,
@@ -191,6 +197,9 @@ ALL_OBJECTS = {
     TokensPerSecond,
     Throughput,
     AvgLatency,
+    AvgTimeToFirstToken,
+    AvgTimeToLastToken,
+    AvgTrajectoryTimeToFirstToken,
     Cost,
     AvgCostPerCall,
     CachedTokens,
@@ -322,6 +331,13 @@ ALL_OBJECTS = {
 
 ALL_OBJECTS_DICT = {cls.__name__.lower(): cls for cls in ALL_OBJECTS}
 ALL_OBJECTS_DICT.update({to_snake_case(cls.__name__): cls for cls in ALL_OBJECTS})
+# Also by default instance name (`FBetaScore` is "fbeta_score").
+for _cls in ALL_OBJECTS:
+    _name = inspect.signature(_cls).parameters.get("name")
+    if _name is not None and isinstance(_name.default, str):
+        ALL_OBJECTS_DICT.setdefault(_name.default, _cls)
+ALL_OBJECTS_DICT["list_fbeta_score"] = CategoricalFBetaScore
+ALL_OBJECTS_DICT["list_f1_score"] = CategoricalF1Score
 
 
 @synalinks_export("synalinks.metrics.serialize")

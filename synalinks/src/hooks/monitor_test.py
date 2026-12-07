@@ -2,6 +2,7 @@
 
 import os
 from unittest.mock import AsyncMock
+from unittest.mock import MagicMock
 from unittest.mock import patch
 
 from mlflow.entities import SpanType
@@ -13,17 +14,23 @@ from synalinks.src.backend import ChatRole
 from synalinks.src.backend import DataModel
 from synalinks.src.backend import EmbeddingRequest
 from synalinks.src.backend import Field
+from synalinks.src.hooks import monitor as monitor_module
+from synalinks.src.hooks.monitor import _GLOBAL_SPANS_REGISTRY
 from synalinks.src.hooks.monitor import MLFLOW_TRACE_SESSION_KEY
 from synalinks.src.hooks.monitor import MLFLOW_TRACE_USER_KEY
 from synalinks.src.hooks.monitor import Monitor
+from synalinks.src.hooks.monitor import call_span
 from synalinks.src.hooks.monitor import current_trace_context
+from synalinks.src.hooks.monitor import experiment_id_of
 from synalinks.src.hooks.monitor import root_trace_ids_since
 from synalinks.src.hooks.monitor import root_trace_mark
+from synalinks.src.hooks.monitor import set_call_output
 from synalinks.src.hooks.monitor import trace_context
 from synalinks.src.modules import Input
 from synalinks.src.modules.decision_models import DecisionModel
 from synalinks.src.modules.embedding_models import EmbeddingModel
 from synalinks.src.modules.language_models import LanguageModel
+from synalinks.src.modules.module import current_call_id
 from synalinks.src.testing.test_utils import mock_decision_model
 
 
@@ -34,18 +41,29 @@ def _new_monitor(module):
     return monitor
 
 
+def _span_type(module):
+    """Span type `on_call_begin` opens for a call of `module`."""
+    monitor = _new_monitor(module)
+    monitor.call_start_times = {}
+    monitor._setup_done = True
+    with patch("synalinks.src.hooks.monitor.mlflow") as mock_mlflow:
+        monitor.on_call_begin("span-type-call", parent_call_id="span-type-parent")
+    _GLOBAL_SPANS_REGISTRY.pop("span-type-call", None)
+    return mock_mlflow.start_span_no_context.call_args.kwargs["span_type"]
+
+
 class MonitorSpanTypeTest(testing.TestCase):
     def test_language_model_maps_to_chat_model(self):
-        monitor = _new_monitor(LanguageModel(model="ollama/mistral"))
-        self.assertEqual(monitor._get_span_type(), SpanType.CHAT_MODEL)
+        module = LanguageModel(model="ollama/mistral")
+        self.assertEqual(_span_type(module), SpanType.CHAT_MODEL)
 
     def test_decision_model_maps_to_chat_model(self):
-        monitor = _new_monitor(DecisionModel(model="typesafe/jev-latest"))
-        self.assertEqual(monitor._get_span_type(), SpanType.CHAT_MODEL)
+        module = DecisionModel(model="typesafe/jev-latest")
+        self.assertEqual(_span_type(module), SpanType.CHAT_MODEL)
 
     def test_embedding_model_maps_to_embedding(self):
-        monitor = _new_monitor(EmbeddingModel(model="ollama/all-minilm"))
-        self.assertEqual(monitor._get_span_type(), SpanType.EMBEDDING)
+        module = EmbeddingModel(model="ollama/all-minilm")
+        self.assertEqual(_span_type(module), SpanType.EMBEDDING)
 
     def test_orchestrator_modules_map_to_chain(self):
         """`Generator` / `ChainOfThought` / `SelfCritique` are
@@ -54,9 +72,7 @@ class MonitorSpanTypeTest(testing.TestCase):
         belong to `SpanType.CHAIN` (MLflow convention)."""
         for class_name in ("Generator", "ChainOfThought", "SelfCritique"):
             fake_module = type(class_name, (), {"name": "x", "description": ""})()
-            monitor = Monitor.__new__(Monitor)
-            monitor.set_module(fake_module)
-            self.assertEqual(monitor._get_span_type(), SpanType.CHAIN)
+            self.assertEqual(_span_type(fake_module), SpanType.CHAIN)
 
 
 class MonitorEndToEndTest(testing.TestCase):
@@ -73,7 +89,7 @@ class MonitorEndToEndTest(testing.TestCase):
         import logging
 
         monitor.logger = logging.getLogger("monitor_test")
-        monitor._setup_done = True  # skip mlflow.set_experiment
+        monitor._setup_done = True  # skip resolving the experiment
         return monitor
 
     @patch("synalinks.src.hooks.monitor.mlflow")
@@ -197,7 +213,8 @@ class MonitorExperimentTest(testing.TestCase):
         fake_span.set_status = lambda *a, **kw: None
         fake_span.end = lambda: None
         mock_mlflow.start_span_no_context.return_value = fake_span
-        mock_mlflow.set_experiment.return_value.experiment_id = "exp-mine"
+        lookup = mock_mlflow.MlflowClient.return_value.get_experiment_by_name
+        lookup.return_value.experiment_id = "exp-mine"
 
         monitor = Monitor(experiment_name="mine")
         lm = LanguageModel(model="ollama/mistral", hooks=[monitor])
@@ -210,6 +227,105 @@ class MonitorExperimentTest(testing.TestCase):
 
         for call in mock_mlflow.start_span_no_context.call_args_list:
             self.assertEqual(call.kwargs["experiment_id"], "exp-mine")
+
+    @patch("synalinks.src.hooks.monitor.mlflow")
+    def test_a_child_span_starts_in_its_parent_trace(self, mock_mlflow):
+        """Only a trace's root names the experiment. MLflow fails to start a
+        child span that names one (`'_Span' object has no attribute '_span'`),
+        which lost every span under a program's root, its model calls too."""
+        root_span = AsyncMock()
+        root_span.set_attributes = lambda *a, **kw: None
+        root_span.set_inputs = lambda *a, **kw: None
+        root_span.end = lambda: None
+        mock_mlflow.start_span_no_context.return_value = root_span
+        lookup = mock_mlflow.MlflowClient.return_value.get_experiment_by_name
+        lookup.return_value.experiment_id = "exp-mine"
+
+        monitor = Monitor(experiment_name="mine")
+        monitor.set_module(LanguageModel(model="ollama/mistral"))
+        messages = ChatMessages(
+            messages=[ChatMessage(role=ChatRole.USER, content="Hello")]
+        )
+        monitor.on_call_begin("root-call", inputs=(messages,))
+        monitor.on_call_begin(
+            "child-call", parent_call_id="root-call", inputs=(messages,)
+        )
+
+        root, child = mock_mlflow.start_span_no_context.call_args_list
+        self.assertEqual(root.kwargs["experiment_id"], "exp-mine")
+        self.assertIs(child.kwargs["parent_span"], root_span)
+        self.assertIsNone(child.kwargs["experiment_id"])
+
+
+class MonitorTracerProviderTest(testing.TestCase):
+    def test_setup_leaves_the_tracer_provider_alone(self):
+        """`mlflow.set_experiment` resets MLflow's tracer provider, which ends
+        the export of every span still open: with MLflow's OTLP dual export,
+        the copy of a trace lost the program's root and every module span
+        started before a model's first call. Resolving the experiment, new or
+        existing, must leave the provider alone."""
+        import tempfile
+
+        import mlflow
+        from mlflow.tracing.provider import provider
+
+        previous_uri = mlflow.get_tracking_uri()
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            uri = "sqlite:///" + os.path.join(tmp, "mlflow.db").replace("\\", "/")
+            try:
+                mlflow.set_tracking_uri(uri)
+                warmup = mlflow.MlflowClient().create_experiment("warmup")
+                # The provider is now initialized: a reset would run.
+                mlflow.start_span_no_context("warmup", experiment_id=warmup).end()
+                with patch.object(provider, "reset") as reset:
+                    first = Monitor(tracking_uri=uri, experiment_name="mine")
+                    first._setup_mlflow()
+                    second = Monitor(tracking_uri=uri, experiment_name="mine")
+                    second._setup_mlflow()
+                reset.assert_not_called()
+                mine = mlflow.MlflowClient().get_experiment_by_name("mine")
+                self.assertEqual(first._experiment_id, mine.experiment_id)
+                self.assertEqual(second._experiment_id, mine.experiment_id)
+            finally:
+                mlflow.set_tracking_uri(previous_uri)
+                # Nothing traced later exports to the deleted store.
+                mlflow.tracing.provider.reset()
+
+
+class ExperimentIdOfTest(testing.TestCase):
+    def _client(self, found=None, create_error=None):
+        client = MagicMock()
+        client.get_experiment_by_name.return_value = found
+        client.create_experiment.return_value = "exp-new"
+        client.create_experiment.side_effect = create_error
+        return client
+
+    def test_an_existing_experiment_is_used(self):
+        found = MagicMock(experiment_id="exp-1", lifecycle_stage="active")
+        client = self._client(found=found)
+        self.assertEqual(experiment_id_of(client, "mine"), "exp-1")
+        client.create_experiment.assert_not_called()
+
+    def test_a_missing_experiment_is_created(self):
+        self.assertEqual(experiment_id_of(self._client(), "mine"), "exp-new")
+
+    def test_a_deleted_experiment_is_refused(self):
+        import mlflow
+
+        found = MagicMock(experiment_id="exp-1", lifecycle_stage="deleted")
+        with self.assertRaises(mlflow.exceptions.MlflowException):
+            experiment_id_of(self._client(found=found), "mine")
+
+    def test_a_failed_creation_says_why(self):
+        """Only a creation that lost a race to another thread finds the
+        experiment afterwards; any other failure is MLflow's to report."""
+        import mlflow
+
+        refused = mlflow.exceptions.MlflowException("permission denied")
+        client = self._client(create_error=refused)
+        with self.assertRaises(mlflow.exceptions.MlflowException) as raised:
+            experiment_id_of(client, "mine")
+        self.assertIs(raised.exception, refused)
 
 
 class TraceContextTest(testing.TestCase):
@@ -323,6 +439,138 @@ class _RecordingSpan:
 
     def end(self):
         pass
+
+
+class _LinkedSpan(_RecordingSpan):
+    """A recording span with the ids MLflow gives a live span: its parent's span id."""
+
+    count = 0
+
+    def __init__(self, parent_span=None, **kwargs):
+        super().__init__()
+        _LinkedSpan.count += 1
+        self.name = kwargs.get("name")
+        self.span_id = f"sp-{_LinkedSpan.count}"
+        self.parent_id = parent_span.span_id if parent_span else None
+
+
+class CallOutputTest(testing.TestCase):
+    def _make_monitor(self):
+        monitor = Monitor.__new__(Monitor)
+        monitor.tracking_uri = None
+        monitor.experiment_name = "test"
+        monitor.call_start_times = {}
+        monitor._setup_done = True
+        return monitor
+
+    def _modules(self, enclosing, seen):
+        from synalinks.src.backend import DataModel
+        from synalinks.src.modules import Module
+
+        class Inner(Module):
+            async def call(self, inputs, training=False):
+                seen["call_id"] = current_call_id()
+                seen["span"] = call_span()
+                seen["set"] = set_call_output({"summary": "short"}, enclosing=enclosing)
+                return inputs
+
+        class Sibling(Module):
+            async def call(self, inputs, training=False):
+                return inputs
+
+        class Outer(Module):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                self.inner = Inner(
+                    name="inner", hooks=[CallOutputTest._make_monitor(self)]
+                )
+                self.sibling = Sibling(
+                    name="sibling", hooks=[CallOutputTest._make_monitor(self)]
+                )
+
+            async def call(self, inputs, training=False):
+                await self.sibling(inputs)
+                return await self.inner(inputs)
+
+        class Query(DataModel):
+            query: str
+
+        return Outer(name="outer", hooks=[self._make_monitor()]), Query(
+            query="the whole trajectory"
+        )
+
+    @patch("synalinks.src.hooks.monitor.mlflow")
+    async def test_a_call_traces_the_output_it_sets_and_so_do_the_calls_around_it(
+        self, mock_mlflow
+    ):
+        spans = []
+        mock_mlflow.start_span_no_context.side_effect = lambda **kwargs: (
+            spans.append(_LinkedSpan(**kwargs)) or spans[-1]
+        )
+        seen = {}
+        outer, query = self._modules(enclosing=True, seen=seen)
+        self.assertIsNone(current_call_id())
+        self.assertIsNone(call_span())
+        await outer(query)
+        by_name = {s.name: s for s in spans}
+        inner = next(s for s in spans if s is seen["span"])
+        self.assertEqual(inner.outputs, {"summary": "short"})
+        self.assertEqual(by_name["Outer:outer"].outputs, {"summary": "short"})
+        # A sibling that ended before is not around the call: its own output stands.
+        self.assertEqual(
+            by_name["Sibling:sibling"].outputs,
+            {"data": [{"query": "the whole trajectory"}]},
+        )
+        self.assertEqual(len(seen["set"]), 2)
+        self.assertEqual(seen["set"][0], seen["call_id"])
+        self.assertEqual(monitor_module._CALL_OUTPUTS, {})
+
+    @patch("synalinks.src.hooks.monitor.mlflow")
+    async def test_a_call_alone_traces_the_output_it_sets(self, mock_mlflow):
+        spans = []
+        mock_mlflow.start_span_no_context.side_effect = lambda **kwargs: (
+            spans.append(_LinkedSpan(**kwargs)) or spans[-1]
+        )
+        seen = {}
+        outer, query = self._modules(enclosing=False, seen=seen)
+        await outer(query)
+        by_name = {s.name: s for s in spans}
+        self.assertEqual(seen["span"].outputs, {"summary": "short"})
+        self.assertEqual(
+            by_name["Outer:outer"].outputs, {"data": [{"query": "the whole trajectory"}]}
+        )
+        self.assertEqual(seen["set"], [seen["call_id"]])
+
+    @patch("synalinks.src.hooks.monitor.mlflow")
+    def test_a_call_that_set_its_output_is_not_serialized(self, mock_mlflow):
+        from synalinks.src.modules import Module
+
+        class Unserializable:
+            def get_schema(self):
+                raise AssertionError("serialized")
+
+            def get_json(self):
+                raise AssertionError("serialized")
+
+        class Whole(Module):
+            async def call(self, inputs, training=False):
+                return inputs
+
+        monitor = self._make_monitor()
+        monitor.set_module(Whole(name="whole"))
+        span = _LinkedSpan(name="whole")
+        monitor_module._GLOBAL_SPANS_REGISTRY["whole-call"] = span
+        monitor.call_start_times["whole-call"] = 0.0
+        self.assertEqual(
+            set_call_output({"summary": "short"}, call_id="whole-call"), ["whole-call"]
+        )
+        monitor.on_call_end("whole-call", outputs=Unserializable())
+        self.assertEqual(span.outputs, {"summary": "short"})
+        self.assertEqual(span.status, "OK")
+
+    def test_a_call_no_monitor_traces_sets_nothing(self):
+        self.assertEqual(set_call_output({"summary": "x"}, call_id="untraced"), [])
+        self.assertEqual(monitor_module._CALL_OUTPUTS, {})
 
 
 class MonitorStandardAttributesTest(testing.TestCase):

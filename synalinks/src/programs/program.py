@@ -367,6 +367,19 @@ class Program(Trainer, Module):
             )
         raise ValueError("Provide either a module name or module index at `get_module`.")
 
+    async def close(self):
+        """Release what the program holds, its compiled reward and metrics' included.
+
+        A judge compiled in (an agent judge's sandbox, say) is closed with the
+        program, so a reward or metric shared between programs is closed with
+        the first: compile each program with its own. Idempotent; the program
+        must not be used afterwards. See `Module.close`.
+        """
+        await super().close()
+        for compiled in (self._compile_reward, self._compile_metrics):
+            if compiled is not None:
+                await compiled.close()
+
     def summary(
         self,
         line_length=None,
@@ -432,7 +445,7 @@ class Program(Trainer, Module):
             rationale: str
             answer: str
 
-        language_model = LanguageModel("ollama/mistral")
+        language_model = synalinks.LanguageModel("ollama/mistral")
 
         program = synalinks.Sequential(
             [
@@ -442,10 +455,12 @@ class Program(Trainer, Module):
                     language_model=language_model,
                 ),
             ],
+            name="answer_with_rationale",
+            description="Answer a query with a rationale.",
         )
 
         program.save("program.json")
-        loaded_program = synalinks.programs.program_from_json("program.json")
+        loaded_program = synalinks.Program.load("program.json")
         ```
 
         The saved `.json` file contains:
@@ -562,6 +577,7 @@ class Program(Trainer, Module):
     @classmethod
     def from_config(cls, config, custom_objects=None):
         from synalinks.src.programs.functional import Functional
+        from synalinks.src.programs.functional import functional_like_constructor
 
         functional_config_keys = [
             "name",
@@ -571,10 +587,9 @@ class Program(Trainer, Module):
         ]
         is_functional_config = all(key in config for key in functional_config_keys)
         argspec = inspect.getfullargspec(cls.__init__)
-        functional_init_args = inspect.getfullargspec(Functional.__init__).args[1:]
         revivable_as_functional = (
             cls in {Functional, Program}
-            or argspec.args[1:] == functional_init_args
+            or functional_like_constructor(cls)
             or (argspec.varargs == "args" and argspec.varkw == "kwargs")
         )
         if is_functional_config and revivable_as_functional:
@@ -821,8 +836,7 @@ class Program(Trainer, Module):
 
         Args:
             filepath (str | pathlib.Path): `str` or `pathlib.Path` object.
-                Path to load the program's variables from.
-                Must end in `.variables.json`.
+                Path to load the program from. Must end in `.json`.
             custom_objects (dict): Optional dictionary mapping names
                 (strings) to custom classes or functions to be
                 considered during deserialization.
@@ -856,7 +870,7 @@ def program_from_json(json_string, custom_objects=None):
         rationale: str
         answer: str
 
-    language_model = LanguageModel("ollama/mistral")
+    language_model = synalinks.LanguageModel("ollama/mistral")
 
     program = synalinks.Sequential(
         [
@@ -866,6 +880,8 @@ def program_from_json(json_string, custom_objects=None):
                 language_model=language_model,
             ),
         ],
+        name="answer_with_rationale",
+        description="Answer a query with a rationale.",
     )
 
     config = program.to_json()
@@ -889,7 +905,9 @@ def program_from_json(json_string, custom_objects=None):
     program = serialization_lib.deserialize_synalinks_object(
         program_config, custom_objects=custom_objects
     )
-    program.set_state_tree(variables_config)
+    # `to_json()` output carries no variables, only `save()` adds them
+    if variables_config:
+        program.set_state_tree(variables_config)
     if mlflow_config.get("model_id"):
         program._mlflow_model_id = mlflow_config["model_id"]
         program._mlflow_run_id = mlflow_config.get("run_id")

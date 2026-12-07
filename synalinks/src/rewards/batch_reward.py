@@ -3,15 +3,16 @@
 from synalinks.src import ops
 from synalinks.src.api_export import synalinks_export
 from synalinks.src.rewards.reward import Reward
-from synalinks.src.rewards.reward import apply_masks
 from synalinks.src.rewards.reward import check_async_reward_fn
 from synalinks.src.rewards.reward import reduce_values
 from synalinks.src.saving import serialization_lib
+from synalinks.src.utils.python_utils import accepts_argument
+from synalinks.src.utils.python_utils import docstring_summary
 
 
 @synalinks_export(["synalinks.BatchReward", "synalinks.rewards.BatchReward"])
 class BatchReward(Reward):
-    """Batched reward base class.
+    """Batch reward base; use when a sample's score depends on the rest of the batch.
 
     Subclasses receive the entire batch at once and must return one reward
     per sample. Use this when the reward needs cross-sample context (e.g.
@@ -21,7 +22,8 @@ class BatchReward(Reward):
 
     * ``call(y_true, y_pred)``: ``y_true`` and ``y_pred`` are lists of
       length ``batch_size``. MUST return a ``list[float]`` of the same
-      length, one reward per sample.
+      length, one reward per sample. Declare an ``x`` argument to also get
+      the batch's inputs (a list) during ``fit`` / ``evaluate``.
 
     Args:
         name (str): Optional name for the reward instance.
@@ -42,39 +44,51 @@ class BatchReward(Reward):
             match are dropped (combined with ``out_mask``).
     """
 
-    async def __call__(self, y_true, y_pred):
-        rewards = await self.compute_batch(y_true, y_pred)
+    async def __call__(self, y_true, y_pred, x=None):
+        rewards = await self.compute_batch(y_true, y_pred, x=x)
         return reduce_values(rewards, reduction=self.reduction)
 
-    async def compute_batch(self, y_true, y_pred):
+    async def compute_batch(self, y_true, y_pred, x=None):
         """Apply masks and return the per-sample reward list (unreduced).
 
         This is what the trainer calls: it expects the raw ``list[float]``
         of length ``batch_size`` so it can treat each entry as that
-        sample's reward.
+        sample's reward. A ``call`` that declares ``x`` also gets the
+        batch's inputs (a list, unmasked).
         """
         with ops.name_scope(self.name):
-            y_true, y_pred = apply_masks(
-                y_true,
-                y_pred,
-                in_mask=self.in_mask,
-                in_mask_pattern=self.in_mask_pattern,
-                out_mask=self.out_mask,
-                out_mask_pattern=self.out_mask_pattern,
-            )
-            rewards = await self.call(y_true, y_pred)
-            return _validate_batch_rewards(rewards, y_pred, type(self).__name__)
+            y_true, y_pred, x = self.mask(y_true, y_pred, x)
+            if accepts_argument(self.call, "x"):
+                rewards = await self.call(y_true, y_pred, x=x)
+            else:
+                rewards = await self.call(y_true, y_pred)
+            cls_name = type(self).__name__
+            if isinstance(rewards, (list, tuple)):
+                pass
+            elif hasattr(rewards, "__iter__") and not isinstance(
+                rewards, (str, bytes, dict)
+            ):
+                # Accept numpy arrays / generators / other iterables of floats.
+                rewards = list(rewards)
+            else:
+                raise TypeError(
+                    f"`{cls_name}.call` must return a list of per-sample floats. "
+                    f"Got {type(rewards).__name__}."
+                )
+            if hasattr(y_pred, "__len__") and len(rewards) != len(y_pred):
+                raise ValueError(
+                    f"`{cls_name}.call` returned {len(rewards)} rewards but the "
+                    f"batch has {len(y_pred)} samples; they must match."
+                )
+            return [0.0 if r is None else float(r) for r in rewards]
 
     async def call(self, y_true, y_pred):
         raise NotImplementedError
 
-    def _obj_type(self):
-        return "BatchReward"
-
 
 @synalinks_export("synalinks.rewards.BatchRewardFunctionWrapper")
 class BatchRewardFunctionWrapper(BatchReward):
-    """Wrap a stateless batched function into a ``BatchReward``.
+    """Wrap a batched function as a BatchReward; use for group-relative scores.
 
     The wrapped function receives the full batch and must return a
     ``list[float]`` of length ``batch_size``. It must be declared with
@@ -121,6 +135,7 @@ class BatchRewardFunctionWrapper(BatchReward):
         fn,
         reduction="mean",
         name=None,
+        description=None,
         in_mask=None,
         out_mask=None,
         in_mask_pattern=None,
@@ -134,13 +149,19 @@ class BatchRewardFunctionWrapper(BatchReward):
             out_mask=out_mask,
             in_mask_pattern=in_mask_pattern,
             out_mask_pattern=out_mask_pattern,
+            description=description,
         )
         check_async_reward_fn(fn, self.__class__.__name__)
         self.fn = fn
+        if description is None and type(self) is BatchRewardFunctionWrapper:
+            self.description = docstring_summary(fn)
         self._fn_kwargs = kwargs
 
-    async def call(self, y_true, y_pred):
-        return await self.fn(y_true, y_pred, **self._fn_kwargs)
+    async def call(self, y_true, y_pred, x=None):
+        kwargs = dict(self._fn_kwargs)
+        if accepts_argument(self.fn, "x"):
+            kwargs["x"] = x
+        return await self.fn(y_true, y_pred, **kwargs)
 
     def get_config(self):
         config = super().get_config()
@@ -159,22 +180,3 @@ class BatchRewardFunctionWrapper(BatchReward):
 
     def __repr__(self):
         return f"<BatchRewardFunctionWrapper({self.fn}, kwargs={self._fn_kwargs})>"
-
-
-def _validate_batch_rewards(rewards, y_pred, cls_name):
-    if isinstance(rewards, (list, tuple)):
-        pass
-    elif hasattr(rewards, "__iter__") and not isinstance(rewards, (str, bytes, dict)):
-        # Accept numpy arrays / generators / other iterables of floats.
-        rewards = list(rewards)
-    else:
-        raise TypeError(
-            f"`{cls_name}.call` must return a list of per-sample floats. "
-            f"Got {type(rewards).__name__}."
-        )
-    if hasattr(y_pred, "__len__") and len(rewards) != len(y_pred):
-        raise ValueError(
-            f"`{cls_name}.call` returned {len(rewards)} rewards but the "
-            f"batch has {len(y_pred)} samples; they must match."
-        )
-    return [float(r) for r in rewards]

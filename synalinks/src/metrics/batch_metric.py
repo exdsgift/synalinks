@@ -6,7 +6,7 @@ from synalinks.src.metrics.metric import Metric
 
 @synalinks_export(["synalinks.BatchMetric", "synalinks.metrics.BatchMetric"])
 class BatchMetric(Metric):
-    """Batched metric base class (the metric counterpart of `BatchReward`).
+    """Batch metric base; use when a value needs the whole batch (pass@k).
 
     A regular `Metric` is updated one sample at a time by the trainer. A
     `BatchMetric` instead receives the **entire batch at once**, so it can
@@ -22,6 +22,8 @@ class BatchMetric(Metric):
 
     * ``update_state(y_true, y_pred)``: ``y_true`` and ``y_pred`` are lists of
       length ``batch_size`` (one batch). Accumulate state from the group.
+      Declare an ``x`` argument to also get the batch's inputs (a list)
+      during ``fit`` / ``evaluate``.
     * ``result()``: return the current scalar (or dict) value.
 
     Note:
@@ -29,14 +31,20 @@ class BatchMetric(Metric):
         ``batch_size = k`` so each batch handed to the metric is the ``k``
         samples of a single problem.
 
-    Example:
+    Example (with the concrete `PassAtK` subclass):
 
     ```python
     program.compile(
+        reward=synalinks.rewards.ExactMatch(in_mask=["answer"]),
         metrics=[
-            synalinks.metrics.BatchMetric(),
+            synalinks.metrics.PassAtK(
+                k=5,
+                reward=synalinks.rewards.ExactMatch(in_mask=["answer"]),
+            ),
         ],
     )
+    # batch_size = k samples of one problem
+    await program.evaluate(x=x, y=y, batch_size=5)
     ```
     """
 
@@ -45,6 +53,3 @@ class BatchMetric(Metric):
 
     def result(self):
         raise NotImplementedError
-
-    def _obj_type(self):
-        return "BatchMetric"

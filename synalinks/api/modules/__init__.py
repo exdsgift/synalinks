@@ -52,6 +52,7 @@ from synalinks.src.modules.merging.logical_and import And as And
 from synalinks.src.modules.merging.logical_or import Or as Or
 from synalinks.src.modules.merging.logical_xor import Xor as Xor
 from synalinks.src.modules.module import Module as Module
+from synalinks.src.modules.module import current_call_id as current_call_id
 from synalinks.src.modules.rerankers.rrf_reranker import RRFReranker as RRFReranker
 from synalinks.src.modules.retrievers.entity_fulltext_search import (
     EntityFullTextSearch as EntityFullTextSearch,
@@ -122,6 +123,9 @@ from synalinks.src.modules.retrievers.similarity_search import (
 )
 from synalinks.src.modules.synthesis.python_synthesis import (
     PythonSynthesis as PythonSynthesis,
+)
+from synalinks.src.modules.synthesis.sequential_plan_synthesis import (
+    SequentialPlanSynthesis as SequentialPlanSynthesis,
 )
 from synalinks.src.modules.ttc.chain_of_thought import ChainOfThought as ChainOfThought
 from synalinks.src.modules.ttc.self_critique import SelfCritique as SelfCritique

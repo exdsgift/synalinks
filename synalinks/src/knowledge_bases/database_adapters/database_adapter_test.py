@@ -16,10 +16,10 @@ from synalinks.src.backend import JsonDataModel
 from synalinks.src.backend import SymbolicDataModel
 from synalinks.src.knowledge_bases.database_adapters.duckdb_adapter import DuckDBAdapter
 from synalinks.src.knowledge_bases.database_adapters.duckdb_adapter import (
-    sanitize_identifier,
+    sanitize_column_names,
 )
 from synalinks.src.knowledge_bases.database_adapters.duckdb_adapter import (
-    sanitize_properties,
+    sanitize_identifier,
 )
 from synalinks.src.modules.embedding_models import EmbeddingModel
 
@@ -51,26 +51,26 @@ class SanitizationTest(testing.TestCase):
         with self.assertRaises(ValueError):
             sanitize_identifier("invalid;name")
 
-    def test_sanitize_properties(self):
+    def test_sanitize_column_names(self):
         # Keys are now funnelled through ``column_identifier`` which
         # snake-cases first then sanitizes, so a mixedCase / PascalCase
         # key gets canonicalized to snake_case, not preserved verbatim.
         props = {"valid_key": "value", "AnotherKey": 123}
-        result = sanitize_properties(props)
+        result = sanitize_column_names(props)
         self.assertEqual(result, {"valid_key": "value", "another_key": 123})
 
-    def test_sanitize_properties_neutralizes_injection_shaped_key(self):
+    def test_sanitize_column_names_neutralizes_injection_shaped_key(self):
         # Previously: ``"invalid-key"`` (and worse) was rejected at
         # ``sanitize_identifier``. With the snake_case normalization in
         # front of the sanitizer, separator-style strings now get
         # collapsed to a valid identifier: the malicious tokens are
         # *stripped*, not just refused. Either outcome is safe.
-        result = sanitize_properties({"invalid-key": "value"})
+        result = sanitize_column_names({"invalid-key": "value"})
         self.assertEqual(result, {"invalid_key": "value"})
 
         # Even an outright SQL-injection-shaped key is neutralized:
         # only the alphanumeric residue survives.
-        result = sanitize_properties({"a; DROP TABLE t; --b": 1})
+        result = sanitize_column_names({"a; DROP TABLE t; --b": 1})
         self.assertEqual(result, {"a_drop_table_t_b": 1})
 
 
@@ -2042,3 +2042,48 @@ class DuckDBAdapterHybridSearchTest(testing.TestCase):
         ids = {r["id"] for r in results}
         self.assertIn("d1", ids)
         self.assertIn("d2", ids)
+
+
+class DuckDBAdapterMemoryLimitTest(testing.TestCase):
+    """`memory_limit` bounds the database, encrypted or not."""
+
+    def _limit(self, **kwargs):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            adapter = DuckDBAdapter(uri=os.path.join(temp_dir, "test.db"), **kwargs)
+            try:
+                with adapter._connect() as con:
+                    return con.execute(
+                        "SELECT current_setting('memory_limit')"
+                    ).fetchone()[0]
+            finally:
+                adapter.close()
+
+    def test_memory_limit_bounds_the_database(self):
+        self.assertEqual(self._limit(memory_limit=2**30), "1.0 GiB")
+
+    def test_memory_limit_bounds_an_encrypted_database(self):
+        self.assertEqual(self._limit(memory_limit=2**30, encryption_key="key"), "1.0 GiB")
+
+    def test_omitted_memory_limit_keeps_the_default(self):
+        default = (
+            duckdb.connect(":memory:")
+            .execute("SELECT current_setting('memory_limit')")
+            .fetchone()[0]
+        )
+        self.assertEqual(self._limit(), default)
+
+    def test_a_knowledge_base_forwards_the_memory_limit(self):
+        from synalinks.src.knowledge_bases.knowledge_base import KnowledgeBase
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            kb = KnowledgeBase(
+                uri=f"duckdb://{os.path.join(temp_dir, 'kb.db')}", memory_limit=2**30
+            )
+            try:
+                with kb.sql_adapter._connect() as con:
+                    limit = con.execute(
+                        "SELECT current_setting('memory_limit')"
+                    ).fetchone()[0]
+            finally:
+                kb.sql_adapter.close()
+        self.assertEqual(limit, "1.0 GiB")

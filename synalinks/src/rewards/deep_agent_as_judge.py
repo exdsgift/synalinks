@@ -1,5 +1,7 @@
 # License Apache 2.0: (c) 2025-2026 Yoan Sallami (Synalinks Team)
 
+import asyncio
+
 from synalinks.src.api_export import synalinks_export
 from synalinks.src.backend import is_symbolic_data_model
 from synalinks.src.backend.pydantic.metrics import Rating20
@@ -38,9 +40,11 @@ def default_deep_agent_judge_instructions(score_type=Rating20, workdir=None):
         get_default_instructions(resolve_workdir(workdir))
         + "\n\n"
         + "You are an impartial judge. The `InputsSummary` describes the "
-        "prediction to grade and, when a reference is available, the expected "
-        "values under keys prefixed with `gold_`; the full values are in the "
-        "JSON file named in its `inputs_file` field. Use the tools to verify the "
+        "program's input under keys prefixed with `input_`, the prediction to "
+        "grade under keys prefixed with `output_` and, when a "
+        "reference is available, the expected values under keys prefixed with "
+        "`gold_`; the full values are in the JSON file named in its "
+        "`inputs_file` field. Use the tools to verify the "
         "prediction against reality (read the inputs file, run the predicted "
         "code or the project's tests with `run_bash`, diff the prediction "
         "against the `gold_` fields) instead of trusting your first impression. "
@@ -91,8 +95,9 @@ class DeepAgentAsJudgeProgram(Program):
             forks of its filesystem (see `DeepAgent`). Defaults to 0.
         reset_sandbox (bool): Optional. Whether to wipe the sandbox back to
             the `workdir` seed before each evaluation, so samples are graded
-            independently. Defaults to True when the judge builds its own
-            sandbox and to False when a `sandbox` is supplied.
+            independently (one at a time, even within a batch). Defaults to
+            True when the judge builds its own sandbox and to False when a
+            `sandbox` is supplied.
         name (str): Optional. The name of the program.
         description (str): Optional. The description of the program.
         trainable (bool): Whether the program's variables should be trainable.
@@ -167,15 +172,18 @@ class DeepAgentAsJudgeProgram(Program):
         if reset_sandbox is None:
             reset_sandbox = sandbox is None
         self.reset_sandbox = reset_sandbox
+        self._grading = asyncio.Lock()
 
-    async def call(self, inputs):
+    async def call(self, inputs, x=None):
         y_pred = (
             inputs[1] if isinstance(inputs, (list, tuple)) and len(inputs) == 2 else None
         )
         # A fresh workspace per graded sample; symbolic builds never run tools.
         if self.reset_sandbox and y_pred and not is_symbolic_data_model(y_pred):
-            self.agent.sandbox.reset()
-        return await judge_with_agent(self.agent, self.score_type, inputs)
+            async with self._grading:  # One sample at a time in the shared sandbox.
+                self.agent.sandbox.reset()
+                return await judge_with_agent(self.agent, self.score_type, inputs, x=x)
+        return await judge_with_agent(self.agent, self.score_type, inputs, x=x)
 
     def get_config(self):
         config = {
@@ -220,6 +228,11 @@ class DeepAgentAsJudgeProgram(Program):
 
     @classmethod
     def from_config(cls, config):
+        return cls(**cls.resolve_config(config))
+
+    @staticmethod
+    def resolve_config(config):
+        """The constructor's arguments from a config, deserialized; nothing built."""
         config = dict(config)
         for key in ("language_model", "sub_language_model", "sandbox"):
             value = config.pop(key, None)
@@ -232,7 +245,8 @@ class DeepAgentAsJudgeProgram(Program):
             serialization_lib.deserialize_synalinks_object(tool)
             for tool in config.pop("tools", [])
         ]
-        return cls(tools=tools or None, **config)
+        config["tools"] = tools or None
+        return config
 
 
 @synalinks_export(
@@ -242,7 +256,7 @@ class DeepAgentAsJudgeProgram(Program):
     ]
 )
 class DeepAgentAsJudge(ProgramAsJudge):
-    """Evaluate the output of a program using a `DeepAgent`.
+    """Coding-agent judge in a sandbox; use to run tests or apply predicted patches.
 
     The judge is a coding agent working in a sandboxed, copy-on-write copy
     of `workdir`, with `read_file`, `list_files`, `search_files`,
@@ -373,8 +387,9 @@ class DeepAgentAsJudge(ProgramAsJudge):
             forks of its filesystem (see `DeepAgent`). Defaults to 0.
         reset_sandbox (bool): Optional. Whether to wipe the sandbox back to
             the `workdir` seed before each evaluation, so samples are graded
-            independently. Defaults to True when the judge builds its own
-            sandbox and to False when a `sandbox` is supplied.
+            independently (one at a time, even within a batch). Defaults to
+            True when the judge builds its own sandbox and to False when a
+            `sandbox` is supplied.
         reduction (str): Optional. The reward reduction (Default to `"mean"`).
         name (str): Optional. string name of the reward instance.
         in_mask (list): Optional. list of keys to keep to compute the reward.
@@ -384,6 +399,8 @@ class DeepAgentAsJudge(ProgramAsJudge):
         out_mask_pattern (str): Optional. Regex pattern; fields whose names match
             are dropped (combined with ``out_mask`` via OR).
     """
+
+    program_class = DeepAgentAsJudgeProgram
 
     def __init__(
         self,
@@ -405,6 +422,7 @@ class DeepAgentAsJudge(ProgramAsJudge):
         reset_sandbox=None,
         reduction="mean",
         name="deep_agent_as_judge",
+        description=None,
         in_mask=None,
         out_mask=None,
         in_mask_pattern=None,
@@ -436,28 +454,5 @@ class DeepAgentAsJudge(ProgramAsJudge):
             out_mask=out_mask,
             in_mask_pattern=in_mask_pattern,
             out_mask_pattern=out_mask_pattern,
-        )
-
-    @classmethod
-    def from_config(cls, config):
-        config = dict(config)
-        program = serialization_lib.deserialize_synalinks_object(config.pop("program"))
-        return cls(
-            language_model=program.language_model,
-            sub_language_model=program.sub_language_model,
-            tools=program.tools,
-            prompt_template=program.prompt_template,
-            examples=program.examples,
-            instructions=program.instructions,
-            final_instructions=program.final_instructions,
-            score_type=program.score_type,
-            max_iterations=program.max_iterations,
-            use_chain_of_thought=program.use_chain_of_thought,
-            timeout=program.timeout,
-            workdir=program.workdir,
-            skills=program.skills,
-            sandbox=program.sandbox,
-            max_subagent_depth=program.max_subagent_depth,
-            reset_sandbox=program.reset_sandbox,
-            **config,
+            description=description,
         )

@@ -7,6 +7,7 @@ with a deterministic stub (no LLM calls) so dedup behaviour is
 verifiable.
 """
 
+import os
 import sys
 import time
 import unittest
@@ -174,6 +175,29 @@ class ReadOnlyCypherTest(testing.TestCase):
         # `// CREATE` in a comment must NOT trigger the rejection.
         _assert_read_only_cypher("MATCH (n) RETURN n  // CREATE later")
         _assert_read_only_cypher("/* CREATE (:X) */ MATCH (n) RETURN n")
+
+    def test_quote_in_backtick_or_comment_does_not_hide_keywords(self):
+        for query in [
+            "MATCH (n) WITH n AS `x'` SET `x'`.name = 'p' RETURN 1",
+            "MATCH (n) WITH n AS `x'` DETACH DELETE `x'` RETURN 1",
+            "WITH 1 AS `a'` LOAD FROM '/etc/passwd' RETURN * //'",
+            "MATCH (n) // it's\n SET n.x = 1 //'",
+        ]:
+            with self.assertRaisesRegex(ValueError, "read_only=True"):
+                _assert_read_only_cypher(query)
+        _assert_read_only_cypher("MATCH (n) RETURN n.`a``b`, n.`SET` // it's")
+
+    def test_host_file_and_admin_statements_rejected(self):
+        for query in [
+            "EXPORT DATABASE '/tmp/out'",
+            "IMPORT DATABASE '/tmp/out'",
+            "ATTACH '/tmp/o.lb' AS o (dbtype lbug)",
+            "CALL CREATE_FTS_INDEX('Doc', 'idx', ['text'])",
+            "CALL threads = 4",
+        ]:
+            with self.assertRaisesRegex(ValueError, "read_only=True"):
+                _assert_read_only_cypher(query)
+        _assert_read_only_cypher("CALL QUERY_FTS_INDEX('Doc', 'idx', 'q') RETURN *")
 
 
 # ----------------------------------------------------------------------
@@ -796,6 +820,15 @@ class LadybugAdapterTest(testing.TestCase):
         adapter.close()
         # Second call must not raise.
         adapter.close()
+
+    def test_close_releases_the_database_address_space(self):
+        # About 15 Ladybug databases fit in a process at once, so this runs out
+        # of address space unless `close` releases the database, even though
+        # every adapter stays referenced.
+        adapters = []
+        for _ in range(20):
+            adapters.append(self._adapter())
+            adapters[-1].close()
 
     def test_repr_includes_path(self):
         adapter = self._adapter()
@@ -3494,3 +3527,48 @@ class ExtensionInstallRetryTest(testing.TestCase):
             with self.assertRaises(TimeoutError):
                 LadybugAdapter._install_extension(None, "fts")
             self.assertEqual(connection.return_value.execute.call_count, 1)
+
+
+class LadybugMemoryBoundsTest(testing.TestCase):
+    """`buffer_pool_size` and `max_db_size` reach the database."""
+
+    module = "synalinks.src.knowledge_bases.graph_database_adapters.ladybug_adapter"
+
+    def _database_kwargs(self, make):
+        """The keyword arguments the store at `path` was opened with (the
+        extension-install probe opens a throwaway in-memory one as well)."""
+        import ladybug as lb
+
+        path = os.path.join(self.get_temp_dir(), "graph.lb")
+        with patch(f"{self.module}.lb.Database", wraps=lb.Database) as database:
+            store = make(f"ladybug://{path}")
+        getattr(store, "graph_adapter", store).close()
+        (call,) = [c for c in database.call_args_list if c.args[:1] == (path,)]
+        return call.kwargs
+
+    def _adapter(self, **kwargs):
+        return lambda uri: LadybugAdapter(
+            uri=uri, entity_models=[Person], vector_dim=3, **kwargs
+        )
+
+    def test_bounds_are_passed_to_the_database(self):
+        kwargs = self._database_kwargs(
+            self._adapter(buffer_pool_size=64 * 2**20, max_db_size=2**34)
+        )
+        self.assertEqual(kwargs["buffer_pool_size"], 64 * 2**20)
+        self.assertEqual(kwargs["max_db_size"], 2**34)
+
+    def test_omitted_bounds_keep_the_engine_defaults(self):
+        kwargs = self._database_kwargs(self._adapter())
+        self.assertEqual(kwargs["buffer_pool_size"], 0)
+        self.assertIsNone(kwargs["max_db_size"])
+
+    def test_a_knowledge_base_forwards_the_bounds(self):
+        from synalinks.src.knowledge_bases.knowledge_base import KnowledgeBase
+
+        kwargs = self._database_kwargs(
+            lambda uri: KnowledgeBase(
+                graph_uri=uri, entity_models=[Person], buffer_pool_size=64 * 2**20
+            )
+        )
+        self.assertEqual(kwargs["buffer_pool_size"], 64 * 2**20)

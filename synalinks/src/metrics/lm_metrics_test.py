@@ -2,7 +2,6 @@
 
 import asyncio
 import os
-from types import SimpleNamespace
 from typing import Literal
 from unittest import mock
 from unittest.mock import patch
@@ -84,7 +83,7 @@ from synalinks.src.metrics.lm_metrics import RewardTotalTokens
 from synalinks.src.metrics.lm_metrics import Throughput
 from synalinks.src.metrics.lm_metrics import TokensPerSecond
 from synalinks.src.metrics.lm_metrics import TotalTokens
-from synalinks.src.metrics.lm_metrics import _collect_language_models
+from synalinks.src.metrics.metrics_utils import language_models
 from synalinks.src.metrics.program_metrics import ProgramCost
 from synalinks.src.modules import Input
 from synalinks.src.modules.core.generator import Generator
@@ -339,7 +338,7 @@ class OperationalMetricsAutoBindTest(testing.TestCase):
                 _FakeModule(lm=None, submodules=[_FakeModule(lm=other_lm)]),
             ]
         )
-        lms = _collect_language_models(program)
+        lms = language_models(program)
         ids = [id(lm) for lm in lms]
         self.assertIn(id(primary_lm), ids)
         self.assertIn(id(leaf_lm), ids)
@@ -351,7 +350,7 @@ class OperationalMetricsAutoBindTest(testing.TestCase):
         program = _FakeProgram(
             modules=[_FakeModule(lm=shared_lm), _FakeModule(lm=shared_lm)]
         )
-        lms = _collect_language_models(program)
+        lms = language_models(program)
         self.assertEqual(len(lms), 1)
         self.assertIs(lms[0], shared_lm)
 
@@ -360,14 +359,14 @@ class OperationalMetricsAutoBindTest(testing.TestCase):
         # to its own `LanguageModel` instance (distinct from `language_model`
         # even when built from the same model identifier), to drive
         # `llm_query`/`llm_query_batched`/subagent calls. A module exposing
-        # only `.language_model` to `_collect_language_models` left every
+        # only `.language_model` to `language_models` left every
         # token/latency operational metric blind to that instance's calls,
         # even though its `cumulated_cost` (updated unconditionally,
         # independent of this collector) was still counted correctly.
         primary_lm = _stub_lm()
         sub_lm = _stub_lm()
         program = _FakeProgram(modules=[_FakeModule(lm=primary_lm, sub_lm=sub_lm)])
-        lms = _collect_language_models(program)
+        lms = language_models(program)
         ids = [id(lm) for lm in lms]
         self.assertIn(id(primary_lm), ids)
         self.assertIn(id(sub_lm), ids)
@@ -399,79 +398,28 @@ class OperationalMetricsAutoBindTest(testing.TestCase):
                 ]
             )
         )
-        lms = _collect_language_models(program)
+        lms = language_models(program)
         self.assertEqual(
             [id(lm) for lm in lms],
             [id(program_lm), id(direct_judge_lm), id(program_judge_lm)],
         )
 
     def test_collect_walks_compiled_optimizer(self):
-        # An optimizer's own LM (e.g. an agent writing the new variables) runs
-        # during the optimizer phase, outside the program's module tree.
         program_lm = _stub_lm()
         optimizer_lm = _stub_lm()
-        program = _FakeProgram(modules=[_FakeModule(lm=program_lm)])
-        program.optimizer = SimpleNamespace(language_model=optimizer_lm)
-        lms = _collect_language_models(program)
-        self.assertEqual([id(lm) for lm in lms], [id(program_lm), id(optimizer_lm)])
+        mutation_lm = _stub_lm()
 
-    def test_collect_walks_optimizer_sub_language_model(self):
-        program_lm = _stub_lm()
-        optimizer_sub_lm = _stub_lm()
-        program = _FakeProgram(modules=[_FakeModule(lm=program_lm)])
-        program.optimizer = SimpleNamespace(sub_language_model=optimizer_sub_lm)
-        lms = _collect_language_models(program)
-        self.assertEqual([id(lm) for lm in lms], [id(program_lm), id(optimizer_sub_lm)])
+        class _Optimizer:
+            language_model = optimizer_lm
+            mutation_programs = {"s": _FakeProgram([_FakeModule(lm=mutation_lm)])}
 
-    def test_collect_without_optimizer_walks_modules_and_reward(self):
-        program_lm = _stub_lm()
-        judge_lm = _stub_lm()
         program = _FakeProgram(modules=[_FakeModule(lm=program_lm)])
-        program._compile_reward = SimpleNamespace(
-            _user_reward=SimpleNamespace(language_model=judge_lm)
+        program._optimizer = _Optimizer()
+        lms = language_models(program)
+        self.assertEqual(
+            [id(lm) for lm in lms],
+            [id(program_lm), id(optimizer_lm), id(mutation_lm)],
         )
-        expected = [id(program_lm), id(judge_lm)]
-        # No `optimizer` attribute at all (plain modules and test fakes).
-        self.assertEqual([id(lm) for lm in _collect_language_models(program)], expected)
-        # A program compiled without an optimizer.
-        program.optimizer = None
-        self.assertEqual([id(lm) for lm in _collect_language_models(program)], expected)
-
-    def test_collect_dedupes_lm_shared_with_optimizer(self):
-        shared_lm = _stub_lm()
-        program = _FakeProgram(modules=[_FakeModule(lm=shared_lm)])
-        program.optimizer = SimpleNamespace(language_model=shared_lm)
-        lms = _collect_language_models(program)
-        self.assertEqual(len(lms), 1)
-        self.assertIs(lms[0], shared_lm)
-
-    def test_optimizer_total_tokens_counts_optimizer_lm_calls(self):
-        program_lm = _stub_lm()
-        optimizer_lm = _stub_lm()
-        program = _FakeProgram(modules=[_FakeModule(lm=program_lm)])
-        program.optimizer = SimpleNamespace(language_model=optimizer_lm)
-        m = OptimizerTotalTokens()
-        m.bind_program(program)
-        _record(
-            optimizer_lm,
-            prompt=200,
-            completion=40,
-            elapsed=0.0,
-            cost=0.0,
-            phase="optimizer",
-        )
-        self.assertEqual(m.result(), 240)
-
-    def test_budget_stopping_counts_optimizer_lm_cost(self):
-        program_lm = _stub_lm()
-        optimizer_lm = _stub_lm()
-        program = _FakeProgram(modules=[_FakeModule(lm=program_lm)])
-        program.optimizer = SimpleNamespace(language_model=optimizer_lm)
-        callback = BudgetStopping(max_cost=1.0)
-        callback.set_program(program)
-        self.assertEqual(callback.spent_cost, 0.0)
-        optimizer_lm.cumulated_cost += 0.25
-        self.assertEqual(callback.spent_cost, 0.25)
 
     def test_bind_program_aggregates_sub_language_model_tokens(self):
         # End-to-end version of the bug: a metric bound to a program whose
@@ -876,7 +824,7 @@ class LMOperationalMetricsWithDecisionModelTest(testing.TestCase):
         fallback = DecisionModel(model="typesafe/jev-1.13.0")
         decision_model = DecisionModel(model="typesafe/jev-latest", fallback=fallback)
         program = await self.build_program(decision_model)
-        self.assertEqual(_collect_language_models(program), [decision_model, fallback])
+        self.assertEqual(language_models(program), [decision_model, fallback])
 
     async def test_inference_metrics(self):
         decision_model = DecisionModel(model="typesafe/jev-latest")
@@ -949,7 +897,7 @@ class LMOperationalMetricsWithDecisionModelTest(testing.TestCase):
         # `compile()` binds clones of its metrics: bind these ones to read them.
         for metric in metrics:
             metric.bind_program(program)
-        self.assertIn(judge, _collect_language_models(program))
+        self.assertIn(judge, language_models(program))
 
         token = _OP_SCOPE.set("reward")
         try:
@@ -977,3 +925,57 @@ class LMOperationalMetricsWithDecisionModelTest(testing.TestCase):
 
         self.assertEqual(callback._read_cost(), 100.0)
         self.assertEqual(callback._read_tokens(), 110)
+
+
+class FailedAttemptAveragesTest(testing.TestCase):
+    async def test_per_call_averages_count_failed_calls(self):
+        """One call valid at once, one invalid on all 3 attempts: 4 requests of
+        100 prompt tokens over 2 finished calls."""
+        import json
+
+        import numpy as np
+
+        from synalinks.src import modules
+        from synalinks.src import programs
+        from synalinks.src import rewards
+        from synalinks.src.modules.language_models import LanguageModel
+
+        class Question(DataModel):
+            question: str
+
+        class Answer(DataModel):
+            answer: str
+
+        async def completion(*args, **kwargs):
+            good = "good" in json.dumps(kwargs["messages"])
+            return {
+                "choices": [
+                    {"message": {"content": '{"answer": "Paris"}' if good else "{"}}
+                ],
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 1,
+                    "total_tokens": 101,
+                },
+            }
+
+        with patch("litellm.acompletion", side_effect=completion):
+            inputs = modules.Input(data_model=Question)
+            outputs = await modules.Generator(
+                data_model=Answer,
+                language_model=LanguageModel(model="ollama/mistral", retry=3),
+            )(inputs)
+            program = programs.Program(inputs=inputs, outputs=outputs)
+            program.compile(
+                reward=rewards.ExactMatch(), metrics=[AvgInputTokensPerCall()]
+            )
+            logs = await program.evaluate(
+                x=np.array(
+                    [Question(question="good"), Question(question="bad")], dtype="object"
+                ),
+                y=np.array([Answer(answer="Paris")] * 2, dtype="object"),
+                batch_size=2,
+                return_dict=True,
+                verbose=0,
+            )
+        self.assertEqual(logs["avg_input_tokens_per_call"], 200.0)

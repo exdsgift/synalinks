@@ -7,23 +7,11 @@ import ctypes.util
 import os
 import platform
 import struct
+import subprocess
+import sys
 import warnings
 from typing import Optional
 from typing import Tuple
-
-# Whether libfuse can be loaded. `/dev/fuse` is the kernel device; the mount
-# confinement pivots into also needs the libfuse user-space library, which
-# mfusepy (the mirage-ai[fuse] extra) loads at import and raises OSError when
-# it is missing. A host can easily have the device and not the library (slim
-# containers), so `confinement_available` checks both and fails closed rather
-# than passing the probe and then silently running unconfined.
-try:
-    import mfusepy as _mfusepy  # noqa: F401
-
-    _LIBFUSE_AVAILABLE = True
-except (ImportError, OSError):  # pragma: no cover - no mfusepy / no libfuse
-    _LIBFUSE_AVAILABLE = False
-
 
 # Rootless in-process confinement, shared by the ``run_code`` bootstrap and the
 # ``run_bash`` ``_run_python`` patch: enter fresh user/mount/PID(/net)
@@ -619,6 +607,14 @@ maybe_warn_native_windows()
 
 confine_smoke_cache: Optional[Tuple[bool, str]] = None
 
+# The user-namespace probe exits ``90 + step`` at the step that failed.
+PROBE_STEPS = {
+    90: "unshare",
+    91: "writing /proc/self/setgroups",
+    92: "writing /proc/self/uid_map",
+    93: "writing /proc/self/gid_map",
+}
+
 # ``CLONE_NEW*`` flags for the user-namespace probe in
 # `confinement_available`. ``CONFINE_SRC`` carries its
 # own copy because it runs as source in a separate interpreter.
@@ -673,7 +669,12 @@ def confinement_available() -> tuple[bool, str]:
         except OSError:
             pass
         return False, reason
-    if not _LIBFUSE_AVAILABLE:
+    try:
+        # Imported here, not at module load: mfusepy dlopens libfuse, and
+        # macFUSE's libfuse then warns on every fork of any process that
+        # merely imported synalinks.
+        import mfusepy  # noqa: F401
+    except (ImportError, OSError):  # pragma: no cover - no mfusepy / no libfuse
         # `/dev/fuse` above is the kernel device; the mount also needs the
         # libfuse user-space library, which mfusepy loads at import. A host can
         # easily have the first and not the second (slim containers, or the
@@ -696,45 +697,56 @@ def confinement_available() -> tuple[bool, str]:
     # performs (notably GitHub Actions and many containers deny writing
     # ``/proc/self/setgroups``), where every confined run would die with
     # ``confine-error``. Settle it by attempting the first steps of
-    # ``_confine`` in a throwaway child (the fork keeps ``unshare`` off this
-    # process). Cached: the answer is constant for the process lifetime.
+    # ``_confine`` in a fresh interpreter, as the real confinement runs: not a
+    # fork of this process, whose at-fork hooks (LanceDB restarts its runtime
+    # threads in the child) make the child multithreaded, and `unshare` then
+    # refuses a new user namespace. Only a success is cached: a refusal can
+    # pass again by itself (a Kubernetes node refused the ``uid_map`` write for
+    # a while, then allowed it), and a cached one would refuse every sandbox
+    # until a restart, so the next sandbox probes again.
     global confine_smoke_cache
-    if confine_smoke_cache is None:
-        try:
-            pid = os.fork()
-        except OSError as exc:
-            return False, f"cannot fork to probe confinement: {exc}"
-        if pid == 0:  # child: bare-minimum work, never returns to the caller
-            try:
-                uid, gid = os.getuid(), os.getgid()
-                os.unshare(
-                    CLONE_NEWUSER
-                    | CLONE_NEWNS
-                    | CLONE_NEWNET
-                    | CLONE_NEWIPC
-                    | CLONE_NEWUTS
-                    | CLONE_NEWPID
-                )
-                with open("/proc/self/setgroups", "w") as fh:
-                    fh.write("deny")
-                with open("/proc/self/uid_map", "w") as fh:
-                    fh.write("0 %d 1" % uid)
-                with open("/proc/self/gid_map", "w") as fh:
-                    fh.write("0 %d 1" % gid)
-            except BaseException:
-                os._exit(99)
-            os._exit(0)
-        _, status = os.waitpid(pid, 0)
-        if os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0:
-            confine_smoke_cache = (True, "")
-        else:
-            confine_smoke_cache = (
-                False,
-                "the kernel/environment forbids unprivileged user-namespace setup "
-                "(e.g. writing /proc/self/setgroups is denied, as on GitHub "
-                "Actions and inside many containers)",
-            )
-    return confine_smoke_cache
+    if confine_smoke_cache is not None:
+        return confine_smoke_cache
+    flags = (
+        CLONE_NEWUSER
+        | CLONE_NEWNS
+        | CLONE_NEWNET
+        | CLONE_NEWIPC
+        | CLONE_NEWUTS
+        | CLONE_NEWPID
+    )
+    probe = (
+        "import os\n"
+        "uid, gid = os.getuid(), os.getgid()\n"
+        "step = 0\n"
+        "try:\n"
+        f"    os.unshare({flags})\n"
+        "    for step, (path, data) in enumerate((\n"
+        "        ('/proc/self/setgroups', 'deny'),\n"
+        "        ('/proc/self/uid_map', '0 %d 1' % uid),\n"
+        "        ('/proc/self/gid_map', '0 %d 1' % gid),\n"
+        "    ), start=1):\n"
+        "        with open(path, 'w') as fh:\n"
+        "            fh.write(data)\n"
+        "except BaseException:\n"
+        "    os._exit(90 + step)\n"
+    )
+    try:
+        code = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", probe],
+            capture_output=True,
+            timeout=30,
+        ).returncode
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"cannot start a process to probe confinement: {exc}"
+    if code == 0:
+        confine_smoke_cache = (True, "")
+        return confine_smoke_cache
+    refused = PROBE_STEPS.get(code, "the probe")
+    return False, (
+        f"the kernel/environment forbids unprivileged user-namespace setup "
+        f"({refused} was refused, as on GitHub Actions and inside many containers)"
+    )
 
 
 def confinement_backend() -> Tuple[Optional[str], str]:

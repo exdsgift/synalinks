@@ -1,5 +1,8 @@
 # License Apache 2.0: (c) 2025-2026 Yoan Sallami (Synalinks Team)
 
+import ast
+import asyncio
+import collections
 import json
 from unittest.mock import patch
 
@@ -11,6 +14,7 @@ from synalinks.src import optimizers
 from synalinks.src import programs
 from synalinks.src import rewards
 from synalinks.src import testing
+from synalinks.src.backend import DataModel
 from synalinks.src.backend import JsonDataModel
 from synalinks.src.modules.language_models import LanguageModel
 from synalinks.src.testing.test_utils import AnswerWithRationale
@@ -148,6 +152,44 @@ class TestTrainer(testing.TestCase):
         )
 
     @patch("litellm.acompletion")
+    async def test_fit_and_evaluate_a_source_of_unknown_length(self, mock_completion):
+        """A source whose `__len__` raises, as a streaming dataset's does, is read to
+        its end."""
+        mock_completion.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps({"rationale": "Known.", "answer": "Paris"})
+                    }
+                }
+            ]
+        }
+
+        class Streaming:
+            def __init__(self, x, y):
+                self.x, self.y = x, y
+
+            def __iter__(self):
+                for i in range(len(self.x)):
+                    yield self.x[i : i + 1], self.y[i : i + 1]
+
+            def __len__(self):
+                raise NotImplementedError("Streaming datasets have unknown length.")
+
+        program = await program_test()
+        program.compile(
+            optimizer=optimizers.random_few_shot.RandomFewShot(),
+            reward=rewards.ExactMatch(in_mask=["answer"]),
+        )
+        (x_train, y_train), (x_test, y_test) = load_test_data()
+
+        await program.fit(
+            x=Streaming(x_train, y_train), epochs=1, validation_data=(x_test, y_test)
+        )
+        result = await program.evaluate(x=Streaming(x_test, y_test), return_dict=True)
+        self.assertIn("reward", result)
+
+    @patch("litellm.acompletion")
     async def test_evaluate_predicts_each_sample_once_when_unbuilt(self, mock_completion):
         """An unbuilt program must not be run twice on the batch it builds on.
 
@@ -265,6 +307,116 @@ class TestTrainer(testing.TestCase):
         self.assertEqual(history.history["reward"], [1.0])
         self.assertEqual(history.history["val_reward"], [1.0])
 
+    @patch("litellm.acompletion")
+    async def test_evaluate_reward_is_per_sample_mean_with_uneven_last_batch(
+        self, mock_completion
+    ):
+        """The reported reward is the compiled reduction over every evaluated
+        sample, whatever the batching: a short last batch must not weigh as much
+        as a full one, and sum/min/max are not averaged across batches."""
+        mock_answer = AnswerWithRationale(rationale="It is well known.", answer="Paris")
+        mock_completion.return_value = {
+            "choices": [{"message": {"content": json.dumps(mock_answer.get_json())}}]
+        }
+        x = np.array([Query(query="q")] * 3, dtype="object")
+        y = np.array(
+            [
+                AnswerWithRationale(rationale="r", answer=answer)
+                for answer in ("Paris", "Paris", "Lyon")
+            ],
+            dtype="object",
+        )
+        expected = {"mean": 2 / 3, "none": 2 / 3, "sum": 2.0, "min": 0.0, "max": 1.0}
+
+        for reduction, value in expected.items():
+            program = ExampleProgram(
+                data_model=AnswerWithRationale,
+                language_model=LanguageModel(model="ollama/mistral"),
+            )
+            program.compile(
+                reward=rewards.RewardFunctionWrapper(
+                    rewards.exact_match, in_mask=["answer"], reduction=reduction
+                )
+            )
+            for batch_size in (2, 3):
+                result = await program.evaluate(
+                    x=x, y=y, batch_size=batch_size, return_dict=True
+                )
+                self.assertAlmostEqual(result["reward"], value, msg=reduction)
+
+    @patch("litellm.acompletion")
+    async def test_train_reward_is_per_sample_mean_with_uneven_batches(
+        self, mock_completion
+    ):
+        """The training reward is the mean over scored samples, not the mean of
+        per-step means: a step scored on fewer samples weighs less."""
+        mock_answer = AnswerWithRationale(rationale="It is well known.", answer="Paris")
+        mock_completion.return_value = {
+            "choices": [{"message": {"content": json.dumps(mock_answer.get_json())}}]
+        }
+        program = ExampleProgram(
+            data_model=AnswerWithRationale,
+            language_model=LanguageModel(model="ollama/mistral"),
+        )
+        program.compile(
+            optimizer=optimizers.random_few_shot.RandomFewShot(),
+            reward=rewards.ExactMatch(in_mask=["answer"]),
+        )
+        x = np.array([Query(query="q")] * 3, dtype="object")
+        y = np.array(
+            [
+                AnswerWithRationale(rationale="r", answer=answer)
+                for answer in ("Paris", "Paris", "Lyon")
+            ],
+            dtype="object",
+        )
+        await program(x[0])
+        program.reset_metrics()
+
+        for step, batch in enumerate((slice(0, 2), slice(2, 3))):
+            await program.train_on_batch(
+                step=step, x=x[batch], y=y[batch], val_x=x[batch], val_y=y[batch]
+            )
+
+        self.assertAlmostEqual(program._reward_tracker.result(), 2 / 3)
+
+    async def test_fit_one_shot_generator_with_many_epochs_raises(self):
+        program = await program_test()
+        program.compile(
+            optimizer=optimizers.random_few_shot.RandomFewShot(),
+            reward=rewards.ExactMatch(in_mask=["answer"]),
+        )
+        (x, y), (x_test, y_test) = load_test_data()
+        batches = ((x[i : i + 1], y[i : i + 1]) for i in range(len(x)))
+        with self.assertRaisesRegex(ValueError, "one-shot generator"):
+            await program.fit(x=batches, epochs=2, validation_data=(x_test, y_test))
+
+    @patch("litellm.acompletion")
+    async def test_fit_shuffle_is_forwarded(self, mock_completion):
+        mock_answer = AnswerWithRationale(rationale="r", answer="Paris")
+        mock_completion.return_value = {
+            "choices": [{"message": {"content": json.dumps(mock_answer.get_json())}}]
+        }
+        (x, y), _ = load_test_data()
+        for shuffle in (False, True):
+            program = await program_test()
+            program.compile(
+                optimizer=optimizers.random_few_shot.RandomFewShot(),
+                reward=rewards.ExactMatch(in_mask=["answer"]),
+            )
+            seen = []
+            train_on_batch = program.train_on_batch
+
+            async def record(step, x, y=None, **kwargs):
+                seen.append([q.query for q in x])
+                return await train_on_batch(step, x, y, **kwargs)
+
+            program.train_on_batch = record
+            np.random.seed(0)
+            await program.fit(x=x, y=y, batch_size=4, epochs=2, shuffle=shuffle)
+            epochs = seen[: len(seen) // 2], seen[len(seen) // 2 :]
+            self.assertEqual(epochs[0] == epochs[1], not shuffle)
+
     async def test_fit_without_validation_data_says_why(self):
         program = await program_test()
         program.compile(
@@ -334,7 +486,7 @@ class TestCompiledMetricIsolation(testing.TestCase):
 
     async def test_shared_operational_metric_binds_per_program(self):
         from synalinks.src.metrics.lm_metrics import Cost
-        from synalinks.src.metrics.lm_metrics import _collect_language_models
+        from synalinks.src.metrics.metrics_utils import language_models
 
         model_names = ["ollama/model-a", "ollama/model-b", "ollama/model-c"]
         costs = [0.01, 0.02, 0.03]
@@ -349,7 +501,7 @@ class TestCompiledMetricIsolation(testing.TestCase):
 
         # Each model runs and accumulates its OWN provider cost.
         for program, cost in zip(progs, costs):
-            _collect_language_models(program)[0].inference_cumulated_cost += cost
+            language_models(program)[0].inference_cumulated_cost += cost
 
         bound = [self._bound_op_metric(p) for p in progs]
 
@@ -358,7 +510,7 @@ class TestCompiledMetricIsolation(testing.TestCase):
         # ...reading only its own model's counters.
         for program, metric, cost in zip(progs, bound, costs):
             self.assertEqual(
-                _collect_language_models(program),
+                language_models(program),
                 metric.language_models,
             )
             self.assertAlmostEqual(metric.result(), cost)
@@ -542,3 +694,252 @@ class StratifiedMinibatchTest(testing.TestCase):
         y = self._targets([0.0, 1.0, 0.0])
         idx = stratified_minibatch_indices(y, 10, rng=np.random.default_rng(3))
         self.assertEqual(sorted(idx.tolist()), [0, 1, 2])
+
+
+class Question(DataModel):
+    question: str
+
+
+class Reply(DataModel):
+    reply: str
+
+
+class RecordingReward(rewards.Reward):
+    """Records which (x, y_true, y_pred) triple each reward call sees."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.seen = []
+
+    async def call(self, y_true, y_pred, x=None):
+        self.seen.append((x.get("question"), y_true.get("reply"), y_pred.get("reply")))
+        return 1.0
+
+
+async def _reply_out_of_order(*args, **kwargs):
+    # Later questions answer first, so a misaligned `gather` would show.
+    question = ast.literal_eval(kwargs["messages"][-1]["content"])["question"]
+    await asyncio.sleep(0.01 * (5 - int(question[-1])))
+    return {
+        "choices": [{"message": {"content": json.dumps({"reply": f"re {question}"})}}]
+    }
+
+
+class TestRewardInputs(testing.TestCase):
+    @patch("litellm.acompletion", side_effect=_reply_out_of_order)
+    async def test_each_reward_gets_its_own_sample_inputs(self, _):
+        language_model = LanguageModel(model="ollama/mistral")
+        x0 = modules.Input(data_model=Question)
+        x1 = await modules.Generator(data_model=Reply, language_model=language_model)(x0)
+        program = programs.Program(inputs=x0, outputs=x1)
+        reward = RecordingReward()
+        program.compile(reward=reward)
+
+        questions = [f"q{i}" for i in range(5)]
+        await program.evaluate(
+            x=np.array([Question(question=q) for q in questions], dtype="object"),
+            y=np.array([Reply(reply=f"re {q}") for q in questions], dtype="object"),
+            batch_size=2,
+        )
+        self.assertEqual(
+            sorted(reward.seen), [(q, f"re {q}", f"re {q}") for q in questions]
+        )
+
+    @patch("litellm.acompletion", side_effect=_reply_out_of_order)
+    async def test_every_kind_of_reward_and_metric_gets_its_sample_inputs(self, _):
+        seen = collections.defaultdict(list)
+
+        async def fn_reward(y_true, y_pred, x=None):
+            seen["function"].append((x.get("question"), y_pred.get("reply")))
+            return 1.0
+
+        async def kwargs_reward(y_true, y_pred, **kwargs):
+            seen["kwargs"].append((kwargs["x"].get("question"), y_pred.get("reply")))
+            return 1.0
+
+        async def fn_metric(y_true, y_pred, x=None):
+            seen["mean_metric"].append((x.get("question"), y_pred.get("reply")))
+            return 1.0
+
+        class InputMetric(metrics.Metric):
+            async def update_state(self, y_true, y_pred, x=None):
+                seen["metric"].append((x.get("question"), y_pred.get("reply")))
+
+            def result(self):
+                return 0.0
+
+        language_model = LanguageModel(model="ollama/mistral")
+        x0 = modules.Input(data_model=Question)
+        x1 = await modules.Generator(data_model=Reply, language_model=language_model)(x0)
+        program = programs.Program(inputs=x0, outputs=x1)
+        nested = RecordingReward()
+        program.compile(
+            reward=rewards.ComposableReward([fn_reward, kwargs_reward, nested]),
+            metrics=[
+                InputMetric(name="input_metric"),
+                metrics.MeanMetricWrapper(fn=fn_metric, name="mean_metric"),
+            ],
+        )
+
+        questions = [f"q{i}" for i in range(5)]
+        await program.evaluate(
+            x=np.array([Question(question=q) for q in questions], dtype="object"),
+            y=np.array([Reply(reply=f"re {q}") for q in questions], dtype="object"),
+            batch_size=2,
+        )
+        expected = [(q, f"re {q}") for q in questions]
+        for kind in ("function", "kwargs", "metric", "mean_metric"):
+            self.assertEqual(sorted(seen[kind]), expected, kind)
+        self.assertEqual(
+            sorted(nested.seen), [(q, f"re {q}", f"re {q}") for q in questions]
+        )
+
+
+class EchoReply(modules.Module):
+    async def call(self, inputs, training=False):
+        return Reply(reply=inputs.get("question")).to_json_data_model()
+
+    async def compute_output_spec(self, inputs, training=False):
+        return Reply.to_symbolic_data_model()
+
+
+class TestMultiOutputRewards(testing.TestCase):
+    async def test_per_output_rewards_compile_and_evaluate(self):
+        x = np.array([Question(question="a"), Question(question="b")], dtype=object)
+        y = np.empty((2,), dtype=object)
+        y[0] = [Reply(reply="a"), Reply(reply="z")]
+        y[1] = [Reply(reply="b"), Reply(reply="b")]
+        for reward, weights in (
+            ([rewards.ExactMatch(), rewards.ExactMatch()], [1.0, 3.0]),
+            ({"o1": rewards.ExactMatch(), "o2": rewards.ExactMatch()}, None),
+        ):
+            inputs = modules.Input(data_model=Question)
+            outputs = [
+                await EchoReply(name="o1")(inputs),
+                await EchoReply(name="o2")(inputs),
+            ]
+            program = programs.Program(inputs=inputs, outputs=outputs)
+            if weights is None:
+                weights = {"o1": 1.0, "o2": 3.0}
+            program.compile(reward=reward, reward_weights=weights)
+            result = await program.evaluate(
+                x=x, y=y, batch_size=2, verbose=0, return_dict=True
+            )
+            # Per sample: 1 + 3 * 0 and 1 + 3 * 1.
+            self.assertAlmostEqual(result["reward"], 2.5)
+            self.assertAlmostEqual(result["o2_reward"], 0.5)
+            self.assertEqual(
+                program._per_sample_targets[0], [{"reply": "a"}, {"reply": "z"}]
+            )
+
+
+class TestCompileSubProgram(testing.TestCase):
+    async def test_compile_untracks_the_sub_program_own_metrics(self):
+        """Compiling an outer program clears the metrics of the programs it
+        contains and untracks them from those programs' own trackers, so a
+        cleared metric can be tracked again."""
+        language_model = LanguageModel(model="ollama/mistral")
+
+        class Inner(programs.Program):
+            def __init__(self):
+                super().__init__(name="inner")
+                self.answer = modules.Generator(
+                    data_model=AnswerWithRationale, language_model=language_model
+                )
+                self.seen = metrics.Mean(name="seen")
+
+            async def call(self, inputs, training=False):
+                return await self.answer(inputs)
+
+        inner = Inner()
+        inner.compile(reward=rewards.ExactMatch())
+        inputs = modules.Input(data_model=Query)
+        outer = programs.Program(inputs=inputs, outputs=await inner(inputs))
+        outer.compile(reward=rewards.ExactMatch())
+        self.assertEqual(inner._metrics, [])
+        inner.seen_again = inner.seen
+        self.assertEqual([m.name for m in inner._metrics], ["seen"])
+
+
+class TestEvaluateOperationalMetrics(testing.TestCase):
+    @patch("litellm.acompletion")
+    async def test_build_batch_is_counted(self, mock_completion):
+        """`evaluate` scores the batch it auto-builds on, so that batch's tokens
+        and program calls count too, on every `evaluate` of a program that
+        never becomes fully built."""
+        answer = json.dumps({"rationale": "r", "answer": "Paris"})
+        mock_completion.return_value = {
+            "choices": [{"message": {"content": answer}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+        }
+        language_model = LanguageModel(model="ollama/mistral")
+
+        class ProgramWithAnUntakenPath(programs.Program):
+            def __init__(self):
+                super().__init__()
+                self.answer = modules.Generator(
+                    data_model=AnswerWithRationale, language_model=language_model
+                )
+                self.fallback = modules.Generator(
+                    data_model=AnswerWithRationale, language_model=language_model
+                )
+
+            async def call(self, inputs, training=False):
+                return await self.answer(inputs)
+
+        program = ProgramWithAnUntakenPath()
+        program.compile(
+            reward=rewards.ExactMatch(in_mask=["answer"]),
+            metrics=[metrics.TotalTokens(), metrics.ProgramCalls()],
+        )
+        (_, _), (x, y) = load_test_data()
+        for _ in range(2):
+            logs = await program.evaluate(x=x, y=y, batch_size=4, verbose=0)
+            self.assertEqual(logs["program_calls"], len(x))
+            self.assertEqual(logs["total_tokens"], 15 * len(x))
+
+
+class TestOptimizerEpochEndMetrics(testing.TestCase):
+    async def test_epoch_end_work_counts_in_the_optimizer_phase(self):
+        """Model calls an optimizer makes at the end of an epoch (OMEGA embeds
+        its candidates there) count in the optimizer phase and in that epoch's
+        optimizer metrics, even with a validation pass in between."""
+        from synalinks.src.backend import EmbeddingRequest
+        from synalinks.src.modules.embedding_models import EmbeddingModel
+
+        answer = json.dumps({"rationale": "r", "answer": "Paris"})
+        completion = {"choices": [{"message": {"content": answer}}]}
+        embedding = {
+            "data": [{"embedding": [1.0, 0.0]}],
+            "usage": {"prompt_tokens": 7, "total_tokens": 7},
+        }
+
+        class EmbeddingOptimizer(optimizers.random_few_shot.RandomFewShot):
+            async def on_epoch_end(self, epoch, trainable_variables, **kwargs):
+                await self.embedding_model(EmbeddingRequest(texts=["a"]))
+                await super().on_epoch_end(epoch, trainable_variables, **kwargs)
+
+        with (
+            patch("litellm.acompletion", return_value=completion),
+            patch("litellm.aembedding", return_value=embedding),
+        ):
+            embedding_model = EmbeddingModel(model="ollama/mxbai-embed-large")
+            optimizer = EmbeddingOptimizer()
+            optimizer.embedding_model = embedding_model
+            inputs = modules.Input(data_model=Query)
+            outputs = await modules.Generator(
+                data_model=AnswerWithRationale,
+                language_model=LanguageModel(model="ollama/mistral"),
+            )(inputs)
+            program = programs.Program(inputs=inputs, outputs=outputs)
+            program.compile(
+                optimizer=optimizer,
+                reward=rewards.ExactMatch(in_mask=["answer"]),
+                metrics=[metrics.OptimizerEmbeddingTokens()],
+            )
+            (x, y), (x_val, y_val) = load_test_data()
+            history = await program.fit(
+                x=x, y=y, validation_data=(x_val, y_val), epochs=2, verbose=0
+            )
+        self.assertEqual(history.history["optimizer_embedding_tokens"], [7.0, 7.0])
+        self.assertEqual(embedding_model.optimizer_cumulated_tokens, 14)

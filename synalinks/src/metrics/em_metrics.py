@@ -14,9 +14,8 @@ Class hierarchy:
 """
 
 from synalinks.src.api_export import synalinks_export
-from synalinks.src.backend.common.op_scope import read_phase_wall_clock_s
-from synalinks.src.metrics.metric import Metric
-from synalinks.src.metrics.metrics_utils import model_holders
+from synalinks.src.metrics.metrics_utils import ModelOperationalMetric
+from synalinks.src.metrics.metrics_utils import embedding_models
 
 _TRACKED_SUFFIXES = (
     "calls",
@@ -31,31 +30,6 @@ _TRACKED_SUFFIXES = (
 )
 
 
-def _collect_embedding_models(program):
-    """Walk a program's module tree and return every unique EmbeddingModel
-    (including those reached via the `fallback` chain), preserving order.
-    """
-    from synalinks.src.modules.embedding_models import EmbeddingModel
-
-    ems = []
-    seen = set()
-
-    def _add_chain(em):
-        while em is not None and id(em) not in seen:
-            if isinstance(em, EmbeddingModel):
-                seen.add(id(em))
-                ems.append(em)
-                em = getattr(em, "fallback", None)
-            else:
-                break
-
-    for module in model_holders(program):
-        _add_chain(getattr(module, "embedding_model", None))
-        if isinstance(module, EmbeddingModel):
-            _add_chain(module)
-    return ems
-
-
 # ---------------------------------------------------------------------------
 # Inference-phase base + metrics
 # ---------------------------------------------------------------------------
@@ -67,8 +41,8 @@ def _collect_embedding_models(program):
         "synalinks.EmbeddingModelOperationalMetric",
     ]
 )
-class EmbeddingModelOperationalMetric(Metric):
-    """Base class for `EmbeddingModel` runtime-counter metrics.
+class EmbeddingModelOperationalMetric(ModelOperationalMetric):
+    """Embedding counter metric base; subclass to add one, don't compile it.
 
     Subclasses set `_phase` to one of ``"inference"``, ``"reward"``, or
     ``"optimizer"`` to read the corresponding counter set on each bound
@@ -78,76 +52,28 @@ class EmbeddingModelOperationalMetric(Metric):
     Binds itself automatically to every `EmbeddingModel` reachable from
     the program (and their `.fallback` chains) on `program.compile()`.
 
-    Example:
+    Example (with a concrete subclass):
 
     ```python
     program.compile(
         metrics=[
-            synalinks.metrics.EmbeddingModelOperationalMetric(),
+            synalinks.metrics.EmbeddingTokens(),
         ],
     )
     ```
     """
 
-    _phase = "inference"
-
-    def __init__(self, name=None):
-        super().__init__(name=name)
-        self._embedding_models = []
-        self._baselines = {suffix: 0 for suffix in _TRACKED_SUFFIXES}
-        self._wall_baseline = 0.0
-        # The bound program's own phase clock (thread default when unbound).
-        self._phase_clock = None
+    _collect = staticmethod(embedding_models)
+    _tracked_suffixes = _TRACKED_SUFFIXES
 
     @property
     def embedding_models(self):
-        return list(self._embedding_models)
-
-    def bind_program(self, program):
-        self._embedding_models = _collect_embedding_models(program)
-        self._phase_clock = getattr(program, "_phase_clock", None)
-        self._snapshot()
-
-    def _attr(self, suffix):
-        return f"{self._phase}_cumulated_{suffix}"
-
-    def _read(self, suffix):
-        attr = self._attr(suffix)
-        return sum(getattr(em, attr, 0) for em in self._embedding_models)
-
-    def _snapshot(self):
-        for suffix in _TRACKED_SUFFIXES:
-            self._baselines[suffix] = self._read(suffix)
-        self._wall_baseline = read_phase_wall_clock_s(self._phase, self._phase_clock)
-
-    def _delta(self, suffix):
-        return self._read(suffix) - self._baselines.get(suffix, 0)
-
-    def _wall_clock_delta(self):
-        """Wall-clock seconds the trainer spent in this metric's phase since
-        the last snapshot: the throughput denominator (concurrency-safe,
-        unlike summed `elapsed_s`).
-        """
-        return (
-            read_phase_wall_clock_s(self._phase, self._phase_clock) - self._wall_baseline
-        )
-
-    def reset_state(self):
-        self._snapshot()
-
-    async def update_state(self, *args, **kwargs):
-        return
-
-    def result(self):
-        raise NotImplementedError
-
-    def get_config(self):
-        return {"name": self.name}
+        return list(self._models)
 
 
 @synalinks_export("synalinks.metrics.EmbeddingTokens")
 class EmbeddingTokens(EmbeddingModelOperationalMetric):
-    """Cumulated tokens consumed by embedding calls during this run.
+    """Embedded tokens; use to track embedding usage, not to judge quality.
 
     Example:
 
@@ -160,8 +86,8 @@ class EmbeddingTokens(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="embedding_tokens"):
-        super().__init__(name=name)
+    def __init__(self, name="embedding_tokens", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("tokens"))
@@ -169,7 +95,7 @@ class EmbeddingTokens(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.EmbeddingVectors")
 class EmbeddingVectors(EmbeddingModelOperationalMetric):
-    """Cumulated vectors produced by embedding calls during this run.
+    """Vectors produced; use to track embedding volume, not to judge quality.
 
     Example:
 
@@ -182,8 +108,8 @@ class EmbeddingVectors(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="embedding_vectors"):
-        super().__init__(name=name)
+    def __init__(self, name="embedding_vectors", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("vectors"))
@@ -191,7 +117,7 @@ class EmbeddingVectors(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.EmbeddingCost")
 class EmbeddingCost(EmbeddingModelOperationalMetric):
-    """Cumulated embedding-provider cost (USD) for this run.
+    """Embedding cost (USD); use to budget spend, not to judge quality.
 
     Example:
 
@@ -204,8 +130,8 @@ class EmbeddingCost(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="embedding_cost"):
-        super().__init__(name=name)
+    def __init__(self, name="embedding_cost", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return float(self._delta("cost"))
@@ -213,7 +139,7 @@ class EmbeddingCost(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.EmbeddingThroughput")
 class EmbeddingThroughput(EmbeddingModelOperationalMetric):
-    """Embedding calls per second (RPS) over this run.
+    """Embedding calls per second; use to measure EM speed, not to judge quality.
 
     Example:
 
@@ -226,8 +152,10 @@ class EmbeddingThroughput(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="embedding_throughput"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="embedding_throughput", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         wall = self._wall_clock_delta()
@@ -238,7 +166,7 @@ class EmbeddingThroughput(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.AvgEmbeddingLatency")
 class AvgEmbeddingLatency(EmbeddingModelOperationalMetric):
-    """Average wall-clock latency in seconds per embedding call over this run.
+    """Seconds per EM call; use to measure latency, not to judge quality.
 
     Computed as ``elapsed_s / calls``. Because ``elapsed_s`` accumulates each
     call's own duration, this reports the mean per-call latency regardless of
@@ -257,8 +185,8 @@ class AvgEmbeddingLatency(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="avg_embedding_latency"):
-        super().__init__(name=name)
+    def __init__(self, name="avg_embedding_latency", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -269,7 +197,7 @@ class AvgEmbeddingLatency(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.EmbeddingTokensPerSecond")
 class EmbeddingTokensPerSecond(EmbeddingModelOperationalMetric):
-    """Embedded tokens per second over this run.
+    """Embedded tokens per second; use to measure EM speed, not to judge quality.
 
     Example:
 
@@ -282,8 +210,10 @@ class EmbeddingTokensPerSecond(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="embedding_tokens_per_second"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="embedding_tokens_per_second", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         wall = self._wall_clock_delta()
@@ -294,7 +224,7 @@ class EmbeddingTokensPerSecond(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.EmbeddingVectorsPerSecond")
 class EmbeddingVectorsPerSecond(EmbeddingModelOperationalMetric):
-    """Vectors produced per second over this run.
+    """Vectors per second; use to measure EM speed, not to judge quality.
 
     Example:
 
@@ -307,8 +237,10 @@ class EmbeddingVectorsPerSecond(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="embedding_vectors_per_second"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="embedding_vectors_per_second", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         wall = self._wall_clock_delta()
@@ -319,7 +251,7 @@ class EmbeddingVectorsPerSecond(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.AvgEmbeddingTokensPerCall")
 class AvgEmbeddingTokensPerCall(EmbeddingModelOperationalMetric):
-    """Average tokens per embedding call over this run.
+    """Tokens per EM call; use to check batching, not to judge quality.
 
     Example:
 
@@ -332,8 +264,8 @@ class AvgEmbeddingTokensPerCall(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="avg_embedding_tokens_per_call"):
-        super().__init__(name=name)
+    def __init__(self, name="avg_embedding_tokens_per_call", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -344,7 +276,7 @@ class AvgEmbeddingTokensPerCall(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.AvgEmbeddingVectorsPerCall")
 class AvgEmbeddingVectorsPerCall(EmbeddingModelOperationalMetric):
-    """Average vectors (i.e. batch size) per embedding call over this run.
+    """Vectors per EM call; use to check batching, not to judge quality.
 
     Example:
 
@@ -357,8 +289,8 @@ class AvgEmbeddingVectorsPerCall(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="avg_embedding_vectors_per_call"):
-        super().__init__(name=name)
+    def __init__(self, name="avg_embedding_vectors_per_call", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -369,7 +301,7 @@ class AvgEmbeddingVectorsPerCall(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.AvgEmbeddingCostPerCall")
 class AvgEmbeddingCostPerCall(EmbeddingModelOperationalMetric):
-    """Average embedding-provider cost per call over this run.
+    """USD per EM call; use to compare models, not to judge quality.
 
     Example:
 
@@ -382,8 +314,8 @@ class AvgEmbeddingCostPerCall(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="avg_embedding_cost_per_call"):
-        super().__init__(name=name)
+    def __init__(self, name="avg_embedding_cost_per_call", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -394,7 +326,7 @@ class AvgEmbeddingCostPerCall(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.AvgEmbeddingCachedTokensPerCall")
 class AvgEmbeddingCachedTokensPerCall(EmbeddingModelOperationalMetric):
-    """Average cached prompt tokens per embedding call over this run.
+    """Cached tokens per EM call; use to check caching, not to judge quality.
 
     Example:
 
@@ -407,8 +339,10 @@ class AvgEmbeddingCachedTokensPerCall(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="avg_embedding_cached_tokens_per_call"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="avg_embedding_cached_tokens_per_call", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -419,7 +353,7 @@ class AvgEmbeddingCachedTokensPerCall(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.EmbeddingCachedTokens")
 class EmbeddingCachedTokens(EmbeddingModelOperationalMetric):
-    """Prompt tokens served from cache during embedding inference.
+    """Cached embedding tokens; use to check caching, not to judge quality.
 
     Example:
 
@@ -432,8 +366,10 @@ class EmbeddingCachedTokens(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="embedding_cached_tokens"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="embedding_cached_tokens", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("cached_tokens"))
@@ -441,7 +377,7 @@ class EmbeddingCachedTokens(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.EmbeddingCacheHitRate")
 class EmbeddingCacheHitRate(EmbeddingModelOperationalMetric):
-    """Cache hit rate for embedding inputs: cached_tokens / prompt_tokens.
+    """Embedding cache hit rate; use to tune caching, not to judge quality.
 
     Example:
 
@@ -454,8 +390,10 @@ class EmbeddingCacheHitRate(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="embedding_cache_hit_rate"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="embedding_cache_hit_rate", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         prompt = self._delta("prompt_tokens")
@@ -466,7 +404,7 @@ class EmbeddingCacheHitRate(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.EmbeddingFailedCalls")
 class EmbeddingFailedCalls(EmbeddingModelOperationalMetric):
-    """Embedding calls that exhausted all retries and failed this run.
+    """Failed embedding calls; use to watch reliability, not to judge quality.
 
     Example:
 
@@ -479,8 +417,8 @@ class EmbeddingFailedCalls(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="embedding_failed_calls"):
-        super().__init__(name=name)
+    def __init__(self, name="embedding_failed_calls", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("failed_calls"))
@@ -488,7 +426,7 @@ class EmbeddingFailedCalls(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.EmbeddingFallbackActivations")
 class EmbeddingFallbackActivations(EmbeddingModelOperationalMetric):
-    """Times a failed embedding call triggered its `fallback` chain.
+    """Embedding fallbacks; use to watch providers, not to judge quality.
 
     Example:
 
@@ -501,8 +439,8 @@ class EmbeddingFallbackActivations(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="embedding_fallback_activations"):
-        super().__init__(name=name)
+    def __init__(self, name="embedding_fallback_activations", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("fallback_activations"))
@@ -510,7 +448,7 @@ class EmbeddingFallbackActivations(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.EmbeddingErrorRate")
 class EmbeddingErrorRate(EmbeddingModelOperationalMetric):
-    """Fraction of embedding calls that failed: failed / (succeeded + failed).
+    """Embedding error rate; use to watch reliability, not to judge quality.
 
     Example:
 
@@ -523,8 +461,8 @@ class EmbeddingErrorRate(EmbeddingModelOperationalMetric):
     ```
     """
 
-    def __init__(self, name="embedding_error_rate"):
-        super().__init__(name=name)
+    def __init__(self, name="embedding_error_rate", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         failed = self._delta("failed_calls")
@@ -546,7 +484,7 @@ class EmbeddingErrorRate(EmbeddingModelOperationalMetric):
     ]
 )
 class EmbeddingModelRewardsOperationalMetric(EmbeddingModelOperationalMetric):
-    """Base for embedding metrics scoped to the reward-computation phase.
+    """Reward-phase embedding counter base; subclass it, don't compile it.
 
     Example:
 
@@ -564,7 +502,7 @@ class EmbeddingModelRewardsOperationalMetric(EmbeddingModelOperationalMetric):
 
 @synalinks_export("synalinks.metrics.RewardEmbeddingTokens")
 class RewardEmbeddingTokens(EmbeddingModelRewardsOperationalMetric):
-    """Tokens consumed by embedding calls during reward computation.
+    """Reward-phase embedded tokens; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -577,8 +515,8 @@ class RewardEmbeddingTokens(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="reward_embedding_tokens"):
-        super().__init__(name=name)
+    def __init__(self, name="reward_embedding_tokens", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("tokens"))
@@ -586,7 +524,7 @@ class RewardEmbeddingTokens(EmbeddingModelRewardsOperationalMetric):
 
 @synalinks_export("synalinks.metrics.RewardEmbeddingVectors")
 class RewardEmbeddingVectors(EmbeddingModelRewardsOperationalMetric):
-    """Vectors produced by embedding calls during reward computation.
+    """Reward-phase vectors produced; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -599,8 +537,8 @@ class RewardEmbeddingVectors(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="reward_embedding_vectors"):
-        super().__init__(name=name)
+    def __init__(self, name="reward_embedding_vectors", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("vectors"))
@@ -608,7 +546,7 @@ class RewardEmbeddingVectors(EmbeddingModelRewardsOperationalMetric):
 
 @synalinks_export("synalinks.metrics.RewardEmbeddingCost")
 class RewardEmbeddingCost(EmbeddingModelRewardsOperationalMetric):
-    """Provider cost of embedding calls during reward computation.
+    """Reward-phase embedding cost (USD); judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -621,8 +559,8 @@ class RewardEmbeddingCost(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="reward_embedding_cost"):
-        super().__init__(name=name)
+    def __init__(self, name="reward_embedding_cost", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return float(self._delta("cost"))
@@ -630,7 +568,7 @@ class RewardEmbeddingCost(EmbeddingModelRewardsOperationalMetric):
 
 @synalinks_export("synalinks.metrics.RewardEmbeddingThroughput")
 class RewardEmbeddingThroughput(EmbeddingModelRewardsOperationalMetric):
-    """Embedding calls per second during reward computation.
+    """Reward-phase embedding calls per second; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -643,8 +581,10 @@ class RewardEmbeddingThroughput(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="reward_embedding_throughput"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="reward_embedding_throughput", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         wall = self._wall_clock_delta()
@@ -655,7 +595,7 @@ class RewardEmbeddingThroughput(EmbeddingModelRewardsOperationalMetric):
 
 @synalinks_export("synalinks.metrics.AvgRewardEmbeddingLatency")
 class AvgRewardEmbeddingLatency(EmbeddingModelRewardsOperationalMetric):
-    """Average latency (s) per embedding call during reward computation.
+    """Reward-phase seconds per EM call; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -668,8 +608,8 @@ class AvgRewardEmbeddingLatency(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="avg_reward_embedding_latency"):
-        super().__init__(name=name)
+    def __init__(self, name="avg_reward_embedding_latency", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -680,7 +620,7 @@ class AvgRewardEmbeddingLatency(EmbeddingModelRewardsOperationalMetric):
 
 @synalinks_export("synalinks.metrics.RewardEmbeddingTokensPerSecond")
 class RewardEmbeddingTokensPerSecond(EmbeddingModelRewardsOperationalMetric):
-    """Embedded tokens per second during reward computation.
+    """Reward-phase embedded tokens per second; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -693,8 +633,10 @@ class RewardEmbeddingTokensPerSecond(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="reward_embedding_tokens_per_second"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="reward_embedding_tokens_per_second", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         wall = self._wall_clock_delta()
@@ -705,7 +647,7 @@ class RewardEmbeddingTokensPerSecond(EmbeddingModelRewardsOperationalMetric):
 
 @synalinks_export("synalinks.metrics.RewardEmbeddingVectorsPerSecond")
 class RewardEmbeddingVectorsPerSecond(EmbeddingModelRewardsOperationalMetric):
-    """Vectors produced per second during reward computation.
+    """Reward-phase vectors per second; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -718,8 +660,10 @@ class RewardEmbeddingVectorsPerSecond(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="reward_embedding_vectors_per_second"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="reward_embedding_vectors_per_second", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         wall = self._wall_clock_delta()
@@ -730,7 +674,7 @@ class RewardEmbeddingVectorsPerSecond(EmbeddingModelRewardsOperationalMetric):
 
 @synalinks_export("synalinks.metrics.AvgRewardEmbeddingTokensPerCall")
 class AvgRewardEmbeddingTokensPerCall(EmbeddingModelRewardsOperationalMetric):
-    """Average tokens per embedding call during reward computation.
+    """Reward-phase tokens per EM call; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -743,8 +687,8 @@ class AvgRewardEmbeddingTokensPerCall(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="avg_reward_embedding_tokens_per_call"):
-        super().__init__(name=name)
+    def __init__(self, name="avg_reward_embedding_tokens_per_call", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -755,7 +699,7 @@ class AvgRewardEmbeddingTokensPerCall(EmbeddingModelRewardsOperationalMetric):
 
 @synalinks_export("synalinks.metrics.AvgRewardEmbeddingVectorsPerCall")
 class AvgRewardEmbeddingVectorsPerCall(EmbeddingModelRewardsOperationalMetric):
-    """Average batch size of embedding calls during reward computation.
+    """Reward-phase vectors per EM call; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -768,8 +712,8 @@ class AvgRewardEmbeddingVectorsPerCall(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="avg_reward_embedding_vectors_per_call"):
-        super().__init__(name=name)
+    def __init__(self, name="avg_reward_embedding_vectors_per_call", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -780,7 +724,7 @@ class AvgRewardEmbeddingVectorsPerCall(EmbeddingModelRewardsOperationalMetric):
 
 @synalinks_export("synalinks.metrics.AvgRewardEmbeddingCostPerCall")
 class AvgRewardEmbeddingCostPerCall(EmbeddingModelRewardsOperationalMetric):
-    """Average embedding-call cost during reward computation.
+    """Reward-phase uSD per EM call; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -793,8 +737,8 @@ class AvgRewardEmbeddingCostPerCall(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="avg_reward_embedding_cost_per_call"):
-        super().__init__(name=name)
+    def __init__(self, name="avg_reward_embedding_cost_per_call", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -805,7 +749,7 @@ class AvgRewardEmbeddingCostPerCall(EmbeddingModelRewardsOperationalMetric):
 
 @synalinks_export("synalinks.metrics.AvgRewardEmbeddingCachedTokensPerCall")
 class AvgRewardEmbeddingCachedTokensPerCall(EmbeddingModelRewardsOperationalMetric):
-    """Average cached prompt tokens per embedding call during reward computation.
+    """Reward-phase cached tokens per EM call; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -818,8 +762,12 @@ class AvgRewardEmbeddingCachedTokensPerCall(EmbeddingModelRewardsOperationalMetr
     ```
     """
 
-    def __init__(self, name="avg_reward_embedding_cached_tokens_per_call"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(
+        self, name="avg_reward_embedding_cached_tokens_per_call", description=None
+    ):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -830,7 +778,7 @@ class AvgRewardEmbeddingCachedTokensPerCall(EmbeddingModelRewardsOperationalMetr
 
 @synalinks_export("synalinks.metrics.RewardEmbeddingCachedTokens")
 class RewardEmbeddingCachedTokens(EmbeddingModelRewardsOperationalMetric):
-    """Prompt tokens served from cache during reward-phase embeddings.
+    """Reward-phase cached embedding tokens; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -843,8 +791,10 @@ class RewardEmbeddingCachedTokens(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="reward_embedding_cached_tokens"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="reward_embedding_cached_tokens", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("cached_tokens"))
@@ -852,7 +802,7 @@ class RewardEmbeddingCachedTokens(EmbeddingModelRewardsOperationalMetric):
 
 @synalinks_export("synalinks.metrics.RewardEmbeddingCacheHitRate")
 class RewardEmbeddingCacheHitRate(EmbeddingModelRewardsOperationalMetric):
-    """Cache hit rate for reward-phase embedding inputs.
+    """Reward-phase embedding cache hit rate; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -865,8 +815,10 @@ class RewardEmbeddingCacheHitRate(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="reward_embedding_cache_hit_rate"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="reward_embedding_cache_hit_rate", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         prompt = self._delta("prompt_tokens")
@@ -877,7 +829,7 @@ class RewardEmbeddingCacheHitRate(EmbeddingModelRewardsOperationalMetric):
 
 @synalinks_export("synalinks.metrics.RewardEmbeddingFailedCalls")
 class RewardEmbeddingFailedCalls(EmbeddingModelRewardsOperationalMetric):
-    """Embedding calls that failed during reward computation.
+    """Reward-phase failed embedding calls; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -890,8 +842,8 @@ class RewardEmbeddingFailedCalls(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="reward_embedding_failed_calls"):
-        super().__init__(name=name)
+    def __init__(self, name="reward_embedding_failed_calls", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("failed_calls"))
@@ -899,7 +851,7 @@ class RewardEmbeddingFailedCalls(EmbeddingModelRewardsOperationalMetric):
 
 @synalinks_export("synalinks.metrics.RewardEmbeddingFallbackActivations")
 class RewardEmbeddingFallbackActivations(EmbeddingModelRewardsOperationalMetric):
-    """Embedding fallback activations during reward computation.
+    """Reward-phase embedding fallbacks; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -912,8 +864,8 @@ class RewardEmbeddingFallbackActivations(EmbeddingModelRewardsOperationalMetric)
     ```
     """
 
-    def __init__(self, name="reward_embedding_fallback_activations"):
-        super().__init__(name=name)
+    def __init__(self, name="reward_embedding_fallback_activations", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("fallback_activations"))
@@ -921,7 +873,7 @@ class RewardEmbeddingFallbackActivations(EmbeddingModelRewardsOperationalMetric)
 
 @synalinks_export("synalinks.metrics.RewardEmbeddingErrorRate")
 class RewardEmbeddingErrorRate(EmbeddingModelRewardsOperationalMetric):
-    """Fraction of embedding calls that failed during reward computation.
+    """Reward-phase embedding error rate; judge overhead, 0 without EM rewards.
 
     Example:
 
@@ -934,8 +886,8 @@ class RewardEmbeddingErrorRate(EmbeddingModelRewardsOperationalMetric):
     ```
     """
 
-    def __init__(self, name="reward_embedding_error_rate"):
-        super().__init__(name=name)
+    def __init__(self, name="reward_embedding_error_rate", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         failed = self._delta("failed_calls")
@@ -957,7 +909,7 @@ class RewardEmbeddingErrorRate(EmbeddingModelRewardsOperationalMetric):
     ]
 )
 class EmbeddingModelOptimizersOperationalMetric(EmbeddingModelOperationalMetric):
-    """Base for embedding metrics scoped to the optimizer phase.
+    """Optimizer-phase embedding counter base; subclass it, don't compile it.
 
     Example:
 
@@ -975,7 +927,7 @@ class EmbeddingModelOptimizersOperationalMetric(EmbeddingModelOperationalMetric)
 
 @synalinks_export("synalinks.metrics.OptimizerEmbeddingTokens")
 class OptimizerEmbeddingTokens(EmbeddingModelOptimizersOperationalMetric):
-    """Tokens consumed by embedding calls during the optimizer step.
+    """Optimizer-phase embedded tokens; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -988,8 +940,8 @@ class OptimizerEmbeddingTokens(EmbeddingModelOptimizersOperationalMetric):
     ```
     """
 
-    def __init__(self, name="optimizer_embedding_tokens"):
-        super().__init__(name=name)
+    def __init__(self, name="optimizer_embedding_tokens", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("tokens"))
@@ -997,7 +949,7 @@ class OptimizerEmbeddingTokens(EmbeddingModelOptimizersOperationalMetric):
 
 @synalinks_export("synalinks.metrics.OptimizerEmbeddingVectors")
 class OptimizerEmbeddingVectors(EmbeddingModelOptimizersOperationalMetric):
-    """Vectors produced by embedding calls during the optimizer step.
+    """Optimizer-phase vectors produced; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1010,8 +962,8 @@ class OptimizerEmbeddingVectors(EmbeddingModelOptimizersOperationalMetric):
     ```
     """
 
-    def __init__(self, name="optimizer_embedding_vectors"):
-        super().__init__(name=name)
+    def __init__(self, name="optimizer_embedding_vectors", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("vectors"))
@@ -1019,7 +971,7 @@ class OptimizerEmbeddingVectors(EmbeddingModelOptimizersOperationalMetric):
 
 @synalinks_export("synalinks.metrics.OptimizerEmbeddingCost")
 class OptimizerEmbeddingCost(EmbeddingModelOptimizersOperationalMetric):
-    """Provider cost of embedding calls during the optimizer step.
+    """Optimizer-phase embedding cost (USD); optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1032,8 +984,8 @@ class OptimizerEmbeddingCost(EmbeddingModelOptimizersOperationalMetric):
     ```
     """
 
-    def __init__(self, name="optimizer_embedding_cost"):
-        super().__init__(name=name)
+    def __init__(self, name="optimizer_embedding_cost", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return float(self._delta("cost"))
@@ -1041,7 +993,7 @@ class OptimizerEmbeddingCost(EmbeddingModelOptimizersOperationalMetric):
 
 @synalinks_export("synalinks.metrics.OptimizerEmbeddingThroughput")
 class OptimizerEmbeddingThroughput(EmbeddingModelOptimizersOperationalMetric):
-    """Embedding calls per second during the optimizer step.
+    """Optimizer-phase embedding calls per second; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1054,8 +1006,10 @@ class OptimizerEmbeddingThroughput(EmbeddingModelOptimizersOperationalMetric):
     ```
     """
 
-    def __init__(self, name="optimizer_embedding_throughput"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="optimizer_embedding_throughput", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         wall = self._wall_clock_delta()
@@ -1066,7 +1020,7 @@ class OptimizerEmbeddingThroughput(EmbeddingModelOptimizersOperationalMetric):
 
 @synalinks_export("synalinks.metrics.AvgOptimizerEmbeddingLatency")
 class AvgOptimizerEmbeddingLatency(EmbeddingModelOptimizersOperationalMetric):
-    """Average latency (s) per embedding call during the optimizer step.
+    """Optimizer-phase seconds per EM call; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1079,8 +1033,8 @@ class AvgOptimizerEmbeddingLatency(EmbeddingModelOptimizersOperationalMetric):
     ```
     """
 
-    def __init__(self, name="avg_optimizer_embedding_latency"):
-        super().__init__(name=name)
+    def __init__(self, name="avg_optimizer_embedding_latency", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -1091,7 +1045,7 @@ class AvgOptimizerEmbeddingLatency(EmbeddingModelOptimizersOperationalMetric):
 
 @synalinks_export("synalinks.metrics.OptimizerEmbeddingTokensPerSecond")
 class OptimizerEmbeddingTokensPerSecond(EmbeddingModelOptimizersOperationalMetric):
-    """Embedded tokens per second during the optimizer step.
+    """Optimizer-phase embedded tokens per second; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1104,8 +1058,10 @@ class OptimizerEmbeddingTokensPerSecond(EmbeddingModelOptimizersOperationalMetri
     ```
     """
 
-    def __init__(self, name="optimizer_embedding_tokens_per_second"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="optimizer_embedding_tokens_per_second", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         wall = self._wall_clock_delta()
@@ -1116,7 +1072,7 @@ class OptimizerEmbeddingTokensPerSecond(EmbeddingModelOptimizersOperationalMetri
 
 @synalinks_export("synalinks.metrics.OptimizerEmbeddingVectorsPerSecond")
 class OptimizerEmbeddingVectorsPerSecond(EmbeddingModelOptimizersOperationalMetric):
-    """Vectors produced per second during the optimizer step.
+    """Optimizer-phase vectors per second; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1129,8 +1085,10 @@ class OptimizerEmbeddingVectorsPerSecond(EmbeddingModelOptimizersOperationalMetr
     ```
     """
 
-    def __init__(self, name="optimizer_embedding_vectors_per_second"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="optimizer_embedding_vectors_per_second", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         wall = self._wall_clock_delta()
@@ -1141,7 +1099,7 @@ class OptimizerEmbeddingVectorsPerSecond(EmbeddingModelOptimizersOperationalMetr
 
 @synalinks_export("synalinks.metrics.AvgOptimizerEmbeddingTokensPerCall")
 class AvgOptimizerEmbeddingTokensPerCall(EmbeddingModelOptimizersOperationalMetric):
-    """Average tokens per embedding call during the optimizer step.
+    """Optimizer-phase tokens per EM call; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1154,8 +1112,8 @@ class AvgOptimizerEmbeddingTokensPerCall(EmbeddingModelOptimizersOperationalMetr
     ```
     """
 
-    def __init__(self, name="avg_optimizer_embedding_tokens_per_call"):
-        super().__init__(name=name)
+    def __init__(self, name="avg_optimizer_embedding_tokens_per_call", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -1166,7 +1124,7 @@ class AvgOptimizerEmbeddingTokensPerCall(EmbeddingModelOptimizersOperationalMetr
 
 @synalinks_export("synalinks.metrics.AvgOptimizerEmbeddingVectorsPerCall")
 class AvgOptimizerEmbeddingVectorsPerCall(EmbeddingModelOptimizersOperationalMetric):
-    """Average batch size of embedding calls during the optimizer step.
+    """Optimizer-phase vectors per EM call; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1179,8 +1137,8 @@ class AvgOptimizerEmbeddingVectorsPerCall(EmbeddingModelOptimizersOperationalMet
     ```
     """
 
-    def __init__(self, name="avg_optimizer_embedding_vectors_per_call"):
-        super().__init__(name=name)
+    def __init__(self, name="avg_optimizer_embedding_vectors_per_call", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -1191,7 +1149,7 @@ class AvgOptimizerEmbeddingVectorsPerCall(EmbeddingModelOptimizersOperationalMet
 
 @synalinks_export("synalinks.metrics.AvgOptimizerEmbeddingCostPerCall")
 class AvgOptimizerEmbeddingCostPerCall(EmbeddingModelOptimizersOperationalMetric):
-    """Average embedding-call cost during the optimizer step.
+    """Optimizer-phase uSD per EM call; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1204,8 +1162,8 @@ class AvgOptimizerEmbeddingCostPerCall(EmbeddingModelOptimizersOperationalMetric
     ```
     """
 
-    def __init__(self, name="avg_optimizer_embedding_cost_per_call"):
-        super().__init__(name=name)
+    def __init__(self, name="avg_optimizer_embedding_cost_per_call", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -1216,7 +1174,7 @@ class AvgOptimizerEmbeddingCostPerCall(EmbeddingModelOptimizersOperationalMetric
 
 @synalinks_export("synalinks.metrics.AvgOptimizerEmbeddingCachedTokensPerCall")
 class AvgOptimizerEmbeddingCachedTokensPerCall(EmbeddingModelOptimizersOperationalMetric):
-    """Average cached prompt tokens per embedding call during the optimizer step.
+    """Optimizer-phase cached tokens per EM call; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1229,8 +1187,12 @@ class AvgOptimizerEmbeddingCachedTokensPerCall(EmbeddingModelOptimizersOperation
     ```
     """
 
-    def __init__(self, name="avg_optimizer_embedding_cached_tokens_per_call"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(
+        self, name="avg_optimizer_embedding_cached_tokens_per_call", description=None
+    ):
+        super().__init__(name=name, description=description)
 
     def result(self):
         calls = self._delta("calls")
@@ -1241,7 +1203,7 @@ class AvgOptimizerEmbeddingCachedTokensPerCall(EmbeddingModelOptimizersOperation
 
 @synalinks_export("synalinks.metrics.OptimizerEmbeddingCachedTokens")
 class OptimizerEmbeddingCachedTokens(EmbeddingModelOptimizersOperationalMetric):
-    """Prompt tokens served from cache during optimizer-phase embeddings.
+    """Optimizer-phase cached embedding tokens; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1254,8 +1216,10 @@ class OptimizerEmbeddingCachedTokens(EmbeddingModelOptimizersOperationalMetric):
     ```
     """
 
-    def __init__(self, name="optimizer_embedding_cached_tokens"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="optimizer_embedding_cached_tokens", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("cached_tokens"))
@@ -1263,7 +1227,7 @@ class OptimizerEmbeddingCachedTokens(EmbeddingModelOptimizersOperationalMetric):
 
 @synalinks_export("synalinks.metrics.OptimizerEmbeddingCacheHitRate")
 class OptimizerEmbeddingCacheHitRate(EmbeddingModelOptimizersOperationalMetric):
-    """Cache hit rate for optimizer-phase embedding inputs.
+    """Optimizer-phase embedding cache hit rate; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1276,8 +1240,10 @@ class OptimizerEmbeddingCacheHitRate(EmbeddingModelOptimizersOperationalMetric):
     ```
     """
 
-    def __init__(self, name="optimizer_embedding_cache_hit_rate"):
-        super().__init__(name=name)
+    direction = "up"
+
+    def __init__(self, name="optimizer_embedding_cache_hit_rate", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         prompt = self._delta("prompt_tokens")
@@ -1288,7 +1254,7 @@ class OptimizerEmbeddingCacheHitRate(EmbeddingModelOptimizersOperationalMetric):
 
 @synalinks_export("synalinks.metrics.OptimizerEmbeddingFailedCalls")
 class OptimizerEmbeddingFailedCalls(EmbeddingModelOptimizersOperationalMetric):
-    """Embedding calls that failed during the optimizer step.
+    """Optimizer-phase failed embedding calls; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1301,8 +1267,8 @@ class OptimizerEmbeddingFailedCalls(EmbeddingModelOptimizersOperationalMetric):
     ```
     """
 
-    def __init__(self, name="optimizer_embedding_failed_calls"):
-        super().__init__(name=name)
+    def __init__(self, name="optimizer_embedding_failed_calls", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("failed_calls"))
@@ -1310,7 +1276,7 @@ class OptimizerEmbeddingFailedCalls(EmbeddingModelOptimizersOperationalMetric):
 
 @synalinks_export("synalinks.metrics.OptimizerEmbeddingFallbackActivations")
 class OptimizerEmbeddingFallbackActivations(EmbeddingModelOptimizersOperationalMetric):
-    """Embedding fallback activations during the optimizer step.
+    """Optimizer-phase embedding fallbacks; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1323,8 +1289,8 @@ class OptimizerEmbeddingFallbackActivations(EmbeddingModelOptimizersOperationalM
     ```
     """
 
-    def __init__(self, name="optimizer_embedding_fallback_activations"):
-        super().__init__(name=name)
+    def __init__(self, name="optimizer_embedding_fallback_activations", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         return int(self._delta("fallback_activations"))
@@ -1332,7 +1298,7 @@ class OptimizerEmbeddingFallbackActivations(EmbeddingModelOptimizersOperationalM
 
 @synalinks_export("synalinks.metrics.OptimizerEmbeddingErrorRate")
 class OptimizerEmbeddingErrorRate(EmbeddingModelOptimizersOperationalMetric):
-    """Fraction of embedding calls that failed during the optimizer step.
+    """Optimizer-phase embedding error rate; optimizer overhead, 0 outside training.
 
     Example:
 
@@ -1345,8 +1311,8 @@ class OptimizerEmbeddingErrorRate(EmbeddingModelOptimizersOperationalMetric):
     ```
     """
 
-    def __init__(self, name="optimizer_embedding_error_rate"):
-        super().__init__(name=name)
+    def __init__(self, name="optimizer_embedding_error_rate", description=None):
+        super().__init__(name=name, description=description)
 
     def result(self):
         failed = self._delta("failed_calls")

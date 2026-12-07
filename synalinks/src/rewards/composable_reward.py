@@ -2,10 +2,12 @@
 
 from synalinks.src import tree
 from synalinks.src.api_export import synalinks_export
+from synalinks.src.rewards.batch_reward import BatchReward
 from synalinks.src.rewards.reward import Reward
-from synalinks.src.rewards.reward import apply_masks
+from synalinks.src.rewards.reward import standardize_reduction
 from synalinks.src.rewards.reward_wrappers import RewardFunctionWrapper
 from synalinks.src.saving import serialization_lib
+from synalinks.src.utils.python_utils import accepts_argument
 
 
 @synalinks_export(
@@ -15,7 +17,7 @@ from synalinks.src.saving import serialization_lib
     ]
 )
 class ComposableReward(Reward):
-    """Compose multiple rewards into one weighted reward.
+    """Weighted mix of rewards; use to trade off objectives, not with BatchRewards.
 
     `ComposableReward` evaluates each child reward and combines them according to
     `reduction`. The child rewards keep their own masks, while this reward owns
@@ -23,12 +25,17 @@ class ComposableReward(Reward):
 
     Args:
         rewards (list): List of `Reward` instances or async reward functions.
-        weights (list): Optional positive weights, one per reward. Defaults to
-            equal weights.
+            A `BatchReward` is not accepted: it needs the whole batch, while
+            this reward combines its children one sample at a time.
+        weights (list): Optional positive weights, one per reward, used by the
+            `"mean"` and `"sum"` reductions. Defaults to equal weights.
         name (str): Optional name for the reward instance.
         reduction (str): Optional. How child rewards are combined. One of
-            `"mean"`, `"sum"`, `"min"`, `"max"`, `"none"` or `None`. Defaults
-            to `"mean"`.
+            `"mean"` (weighted mean), `"sum"` (weighted sum), `"min"`, `"max"`,
+            `"none"` or `None` (both combine like `"mean"`, so each sample
+            keeps a single reward). Defaults to `"mean"`. It only combines the
+            child rewards of each sample: the scores over a batch or a dataset
+            (progress logs, candidate scoring) are always their mean.
         in_mask (list): Optional outer fields to keep before computing rewards.
         out_mask (list): Optional outer fields to remove before computing rewards.
         in_mask_pattern (str): Optional regex of outer fields to keep.
@@ -40,22 +47,33 @@ class ComposableReward(Reward):
         rewards,
         weights=None,
         name="composable_reward",
+        description=None,
         reduction="mean",
         in_mask=None,
         out_mask=None,
         in_mask_pattern=None,
         out_mask_pattern=None,
     ):
+        # `reduction` combines the children; the batch is always averaged.
+        self.combine = standardize_reduction(reduction)
         super().__init__(
             name=name,
-            reduction=reduction,
+            reduction="mean",
             in_mask=in_mask,
             out_mask=out_mask,
             in_mask_pattern=in_mask_pattern,
             out_mask_pattern=out_mask_pattern,
+            description=description,
         )
         if not rewards:
             raise ValueError("`rewards` is required and must not be empty.")
+        batch_rewards = [r.name for r in rewards if isinstance(r, BatchReward)]
+        if batch_rewards:
+            raise ValueError(
+                f"`ComposableReward` scores one sample at a time, so it cannot "
+                f"combine the `BatchReward`s {batch_rewards}. Pass them to "
+                "`compile(reward=[...])` instead, which feeds each one the batch."
+            )
         self.rewards = [self.standardize_reward(reward) for reward in rewards]
         if weights is None:
             weights = [1.0] * len(self.rewards)
@@ -73,64 +91,50 @@ class ComposableReward(Reward):
             return reward
         return RewardFunctionWrapper(reward)
 
-    async def __call__(self, y_true, y_pred):
-        y_true, y_pred = apply_masks(
-            y_true,
-            y_pred,
-            in_mask=self.in_mask,
-            in_mask_pattern=self.in_mask_pattern,
-            out_mask=self.out_mask,
-            out_mask_pattern=self.out_mask_pattern,
+    async def __call__(self, y_true, y_pred, x=None):
+        return await self.call(*self.mask(y_true, y_pred, x))
+
+    async def call(self, y_true, y_pred, x=None):
+        values = [await self.call_reward(r, y_true, y_pred, x) for r in self.rewards]
+        if self.combine == "min":
+            return tree.map_structure(lambda *v: min(map(float, v)), *values)
+        if self.combine == "max":
+            return tree.map_structure(lambda *v: max(map(float, v)), *values)
+        total = tree.map_structure(
+            lambda *v: sum(float(x) * w for x, w in zip(v, self.weights)), *values
         )
-        return await self.call(y_true, y_pred)
+        if self.combine == "sum":
+            return total
+        weight_sum = sum(self.weights)
+        return tree.map_structure(lambda value: value / weight_sum, total)
 
-    async def call(self, y_true, y_pred):
-        weighted_values = []
-        for reward, weight in zip(self.rewards, self.weights):
-            values = await self.call_reward(reward, y_true, y_pred)
-            weighted_values.append(
-                tree.map_structure(lambda value: float(value) * weight, values)
-            )
-        if self.reduction in (None, "none"):
-            return weighted_values
-        if self.reduction == "min":
-            return tree.map_structure(lambda *values: min(values), *weighted_values)
-        if self.reduction == "max":
-            return tree.map_structure(lambda *values: max(values), *weighted_values)
+    async def call_reward(self, reward, y_true, y_pred, x=None):
+        y_true, y_pred, x = reward.mask(y_true, y_pred, x)
+        if accepts_argument(reward.call, "x"):
+            value = await reward.call(y_true, y_pred, x=x)
+        else:
+            value = await reward.call(y_true, y_pred)
+        return 0.0 if value is None else value  # A failed reward scores 0.0.
 
-        total = weighted_values[0]
-        for values in weighted_values[1:]:
-            total = tree.map_structure(lambda a, b: a + b, total, values)
-        if self.reduction == "mean":
-            weight_sum = sum(self.weights)
-            return tree.map_structure(lambda value: value / weight_sum, total)
-        return total
-
-    async def call_reward(self, reward, y_true, y_pred):
-        y_true, y_pred = apply_masks(
-            y_true,
-            y_pred,
-            in_mask=reward.in_mask,
-            in_mask_pattern=reward.in_mask_pattern,
-            out_mask=reward.out_mask,
-            out_mask_pattern=reward.out_mask_pattern,
-        )
-        return await reward.call(y_true, y_pred)
+    async def close(self):
+        """Close each reward this one combines. Idempotent."""
+        for reward in self.rewards:
+            await reward.close()
 
     def get_config(self):
         config = super().get_config()
         config.update(
             {
-                "rewards": serialization_lib.serialize_synalinks_object(
-                    self.rewards
-                ),
+                "rewards": serialization_lib.serialize_synalinks_object(self.rewards),
                 "weights": self.weights,
+                "reduction": self.combine,
             }
         )
         return config
 
     @classmethod
     def from_config(cls, config):
+        config = dict(config)
         config["rewards"] = serialization_lib.deserialize_synalinks_object(
             config["rewards"]
         )

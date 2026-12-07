@@ -1,5 +1,6 @@
 # License Apache 2.0: (c) 2025-2026 Yoan Sallami (Synalinks Team)
 
+import asyncio
 import base64
 import gc
 import io
@@ -604,6 +605,12 @@ class MirageSandboxTest(_SandboxTestCase):
         self.assertIsNotNone(result.error)
         self.assertEqual(result.error.name, "NameError")
 
+    async def test_reset_wipes_the_filesystem(self):
+        sandbox = MirageSandbox(timeout=_TIMEOUT)
+        await sandbox.write_file("/scratch.txt", "left over")
+        sandbox.reset()
+        self.assertIn("error", await sandbox.read_file("/scratch.txt"))
+
     async def test_timeout_raises_like_e2b(self):
         sandbox = MirageSandbox(timeout=1.0)
         with self.assertRaisesRegex(TimeoutException, "Execution timed out"):
@@ -778,6 +785,47 @@ class MirageSandboxTest(_SandboxTestCase):
                 resp = await fetch(url=f"http://pinned.invalid:{port}/")
             self.assertEqual(resp["status"], 200)
             self.assertEqual(resp["body"], "pinned-ok")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    async def test_egress_pin_is_case_insensitive_and_host_header_dropped(self):
+        # Regression #192: an upper-case hostname missed the pin and re-resolved at
+        # connect time; a caller-supplied Host header reached an off-list vhost.
+        import http.server
+        import threading
+        from unittest import mock
+
+        from synalinks.src.utils import egress_utils
+
+        seen = []
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers.get("Host"))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"pinned-ok")
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            fetch = egress_utils.make_egress_tool(
+                ["pinned.invalid"], timeout=_TIMEOUT, block_private=True
+            )
+            with mock.patch.object(
+                egress_utils, "reject_private", return_value="127.0.0.1"
+            ):
+                resp = await fetch(
+                    f"http://PINNED.invalid:{port}/", headers={"Host": "evil.internal"}
+                )
+            self.assertEqual(resp["body"], "pinned-ok")
+            self.assertEqual(seen[-1].lower(), f"pinned.invalid:{port}")
         finally:
             server.shutdown()
             server.server_close()
@@ -1212,6 +1260,22 @@ class MirageSandboxTest(_SandboxTestCase):
         parent_only = await sandbox.read_file("/only_child.txt")
         self.assertIn("error", parent_only)
 
+    async def test_fork_waits_out_a_write_in_flight(self):
+        # A blocking copy starved the parent's write: EBUSY after 30 s.
+        from mirage.context.session_context import current_caller
+
+        sandbox = MirageSandbox(timeout=_TIMEOUT)
+
+        async def write_in_flight():
+            async with sandbox.workspace._admit_write(current_caller()):
+                await asyncio.sleep(0.2)
+
+        writing = asyncio.create_task(write_in_flight())
+        await asyncio.sleep(0)
+        (child,) = await asyncio.wait_for(sandbox.fork(), timeout=10)
+        await writing
+        self.assertIsInstance(child, MirageSandbox)
+
     async def test_fork_inherits_namespace(self):
         # As an E2B fork copies the whole sandbox, the child starts with the
         # parent's variables, imports and definitions.
@@ -1355,6 +1419,32 @@ class MirageSandboxTest(_SandboxTestCase):
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
+    async def test_seed_bases_only_the_files_the_mount_took(self):
+        """A write the mount refuses (its capacity reached) is not in the base:
+        `changes` never reports a file deleted that never reached the sandbox."""
+        import shutil
+        import tempfile
+
+        from mirage import RAMVFS
+
+        workdir = tempfile.mkdtemp()
+        try:
+            for name in ("a.txt", "b.txt", "c.txt"):
+                with open(os.path.join(workdir, name), "w") as fh:
+                    fh.write("x" * 40_000)
+            with self.assertWarns(UserWarning):
+                sandbox = MirageSandbox(
+                    timeout=_TIMEOUT,
+                    workdir=workdir,
+                    resources={"/": RAMVFS(capacity=100_000)},
+                )
+            held = await sandbox.walk_files()
+            self.assertEqual(len(held), 2)
+            self.assertEqual(sorted(sandbox.fork_base), held)
+            self.assertEqual(sandbox.changes(), {"written": [], "deleted": []})
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+
 
 @unittest.skipUnless(_NAMESPACES_OK, _NS_REASON)
 class MirageSandboxConfineTest(_SandboxTestCase):
@@ -1457,6 +1547,40 @@ class MirageSandboxConfineTest(_SandboxTestCase):
             self.assertIn("CUT", _stdout(result))
         finally:
             sandbox.close()
+
+    async def test_confine_refuses_host_side_network_commands(self):
+        # Mirage runs curl / wget in the host process, outside the network cut.
+        import http.server
+        import threading
+
+        server = http.server.HTTPServer(
+            ("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler
+        )
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_port}/"
+        sandboxes = [
+            MirageSandbox(timeout=_TIMEOUT, confine=True),
+            MirageSandbox(timeout=_TIMEOUT, confine=True, allowed_hosts=["example.com"]),
+        ]
+        open_net = MirageSandbox(timeout=_TIMEOUT, confine=True, confine_network=True)
+        try:
+            sandboxes += await sandboxes[0].fork()
+            for sandbox in sandboxes:
+                for command in (
+                    f"curl -s {url}",
+                    f"wget -qO- {url}",
+                    f"bash -c 'curl -s {url}'",
+                    f"echo {url} | xargs curl -s",
+                ):
+                    result = await sandbox.run_bash(command)
+                    self.assertNotIn("Directory listing", result["stdout"], command)
+                    self.assertIn("Permission denied", result["stderr"], command)
+            reached = await open_net.run_bash(f"curl -s {url}")
+            self.assertIn("Directory listing", reached["stdout"])
+        finally:
+            server.shutdown()
+            for sandbox in [*sandboxes, open_net]:
+                sandbox.close()
 
     async def test_confine_python_shares_virtual_filesystem(self):
         sandbox = MirageSandbox(timeout=_TIMEOUT, confine=True)
@@ -2444,6 +2568,37 @@ class MicrovmBridgeTest(testing.TestCase):
         extract_layer(layer([("etc/keep", b"1"), ("etc/gone", b"2")]), root)
         extract_layer(layer([("etc/.wh.gone", b"")]), root)
         self.assertEqual(sorted(os.listdir(os.path.join(root, "etc"))), ["keep"])
+
+    def test_layer_whiteouts_stay_inside_the_rootfs(self):
+        # Regression #237: whiteouts bypassed tarfile's filter and deleted host files.
+        import io
+        import tarfile
+
+        from synalinks.src.utils.microvm_utils import extract_layer
+
+        def layer(name, linkname=None):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tar:
+                info = tarfile.TarInfo(name)
+                if linkname:
+                    info.type, info.linkname = tarfile.SYMTYPE, linkname
+                tar.addfile(info)
+            return buf.getvalue()
+
+        base = tempfile.mkdtemp()
+        root = os.path.join(base, "rootfs")
+        victim = os.path.join(base, "victim")
+        os.makedirs(root)
+        os.makedirs(victim)
+        open(os.path.join(victim, "precious"), "w").close()
+        with self.assertRaises(tarfile.OutsideDestinationError):
+            extract_layer(layer("../victim/.wh.precious"), root)
+        extract_layer(layer("link", linkname=victim), root)
+        with self.assertRaises(tarfile.OutsideDestinationError):
+            extract_layer(layer("link/.wh..wh..opq"), root)
+        with self.assertRaises(tarfile.OutsideDestinationError):
+            extract_layer(layer("link/.wh.precious"), root)
+        self.assertEqual(os.listdir(victim), ["precious"])
 
 
 @unittest.skipUnless(_MICROVM_OK, _VM_REASON)

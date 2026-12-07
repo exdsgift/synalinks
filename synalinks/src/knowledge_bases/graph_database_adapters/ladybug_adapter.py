@@ -21,7 +21,8 @@ Security model mirrors `DuckDBAdapter`:
     whose tokens include a Cypher write/admin keyword
     (``CREATE`` / ``MERGE`` / ``DELETE`` / ``DETACH`` / ``SET`` /
     ``REMOVE`` / ``DROP`` / ``ALTER`` / ``COPY`` / ``INSTALL`` /
-    ``LOAD``). This is the parser-layer analog of DuckDB's
+    ``LOAD`` / ``EXPORT`` / ``IMPORT`` / ``ATTACH``, ...). This
+    is the parser-layer analog of DuckDB's
     ``stmt.type == SELECT`` check: it blocks both write injection
     and ``COPY ... TO '/path'`` file exfiltration through an
     otherwise-legitimate read query.
@@ -77,6 +78,7 @@ from synalinks.src.knowledge_bases.adapters_utils import align_keywords
 from synalinks.src.knowledge_bases.adapters_utils import format_search_results
 from synalinks.src.knowledge_bases.adapters_utils import normalize_query_vectors
 from synalinks.src.knowledge_bases.adapters_utils import resolve_db_path
+from synalinks.src.knowledge_bases.adapters_utils import resolve_ref
 from synalinks.src.knowledge_bases.adapters_utils import to_pascal_identifier
 from synalinks.src.knowledge_bases.adapters_utils import to_snake_identifier
 from synalinks.src.knowledge_bases.graph_database_adapters.graph_database_adapter import (
@@ -110,27 +112,20 @@ _EXTENSION_INSTALL_ATTEMPTS = 3
 # cache instead of repeating the same network round-trip.
 _extension_install_ok: Dict[str, bool] = {}
 
-# Word-boundary match of any Cypher write / admin keyword. Conservative
-# on purpose: it also fires inside string literals, but read_only
-# queries never legitimately need these words anyway, and the false
-# positive is a clearer error message than a successful write.
+# Word-boundary match of any Cypher write / admin / host-file keyword.
 _CYPHER_WRITE_RE = re.compile(
-    r"\b(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|ALTER|COPY|INSTALL|LOAD"
-    r"|CALL\s+CREATE_|CALL\s+DROP_)\b",
+    r"\b(?:(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|ALTER|COPY|INSTALL"
+    r"|UNINSTALL|LOAD|EXPORT|IMPORT|ATTACH|CHECKPOINT)\b"
+    r"|CALL\s+(?:CREATE_|DROP_)|CALL\s+\w+\s*=)",
     re.IGNORECASE,
 )
 
-# Strip Cypher line and block comments before scanning for write
-# keywords; otherwise `// SET foo` would falsely look like a write.
-_CYPHER_COMMENT_RE = re.compile(r"//.*?$|/\*.*?\*/", re.MULTILINE | re.DOTALL)
-
-# Strip Cypher string literals before scanning for write keywords;
-# otherwise `WHERE n.text = 'SET clause'` would falsely look like a
-# write. Handles both single- and double-quoted strings with embedded
-# backslash-escaped quotes. Cypher doesn't support raw or triple-quoted
-# strings so this two-variant pattern is sufficient.
-_CYPHER_STRING_RE = re.compile(
-    r"'(?:\\.|[^'\\])*'" r"|" r'"(?:\\.|[^"\\])*"',
+# String literals, backtick identifiers and comments, matched in one left-to-right pass.
+_CYPHER_OPAQUE_RE = re.compile(
+    r"'(?:\\.|[^'\\])*'"
+    r'|"(?:\\.|[^"\\])*"'
+    r"|`(?:[^`]|``)*`"
+    r"|//[^\n]*|/\*.*?\*/",
     re.DOTALL,
 )
 
@@ -186,39 +181,21 @@ def sanitize_properties(props: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _strip_comments_and_strings(query: str) -> str:
-    """Remove comments and string literals from a Cypher query.
-
-    Order matters: we strip strings first, then comments. Doing the
-    reverse would let a quoted ``// CREATE`` inside a string sneak
-    through after the comment strip. We replace each match with a
-    single space so token boundaries don't accidentally fuse; e.g.
-    ``WHERE'CREATE'AND`` after a naive empty-string replacement
-    would look like ``WHERECREATAND`` rather than three separate
-    tokens. The whitespace keeps the keyword regex's ``\\b``
-    boundaries honest.
-    """
-    no_strings = _CYPHER_STRING_RE.sub(" ", query)
-    return _CYPHER_COMMENT_RE.sub(" ", no_strings)
-
-
 def _assert_read_only_cypher(query: str) -> None:
     """Reject a Cypher string that contains any write/admin keyword.
 
     The parser-layer analog of DuckDB's ``stmt.type != SELECT`` check.
     Cypher doesn't expose a typed AST through Ladybug's Python bindings,
-    so this is a token-level scan with two pre-strips:
-
-      * String literals (``'...'`` / ``"..."``): without this, a
-        legitimate ``WHERE n.label = 'CREATE'`` would falsely look
-        like a write.
-      * Line and block comments: without this, ``// SET foo`` would
-        falsely fire.
+    so this is a token-level scan after blanking every opaque span
+    (string literals, backtick identifiers, comments) in a single
+    left-to-right pass: whichever opens first wins, so a quote inside a
+    backtick identifier or a comment cannot hide the keywords after it.
+    Each span becomes a space so tokens around it stay separate.
 
     Raises:
         ValueError: when a write keyword is present.
     """
-    body = _strip_comments_and_strings(query)
+    body = _CYPHER_OPAQUE_RE.sub(" ", query)
     match = _CYPHER_WRITE_RE.search(body)
     if match:
         raise ValueError(
@@ -226,43 +203,6 @@ def _assert_read_only_cypher(query: str) -> None:
             f"keyword {match.group(0)!r}. Pass read_only=False to allow "
             f"mutations (only from trusted call sites)."
         )
-
-
-def _resolve_ref(prop_spec: Dict[str, Any], defs: Dict[str, Any]) -> Dict[str, Any]:
-    """Inline a ``$ref`` into the property spec.
-
-    Pydantic v2 emits ``{"$ref": "#/$defs/Foo"}`` for nested models /
-    enums; the schema-to-column converter needs the resolved object,
-    not the indirection. Overrides on the referring spec (e.g.
-    ``default``) take precedence over the resolved definition.
-    """
-    ref = prop_spec.get("$ref")
-    if not ref:
-        return prop_spec
-    target = ref.rsplit("/", 1)[-1]
-    resolved = dict(defs.get(target, {}))
-    resolved.update({k: v for k, v in prop_spec.items() if k != "$ref"})
-    return resolved
-
-
-def _pick_anyof_variant(
-    prop_spec: Dict[str, Any], defs: Dict[str, Any]
-) -> Dict[str, Any]:
-    """Pick the first non-null variant from an ``anyOf`` union.
-
-    Optional fields in Pydantic v2 render as
-    ``anyOf: [{"type": "..."}, {"type": "null"}]``; the column
-    converter needs the non-null half. Enum-only variants get a
-    synthetic ``"type": "string"``.
-    """
-    for variant in prop_spec.get("anyOf", []):
-        variant = _resolve_ref(variant, defs)
-        vtype = variant.get("type")
-        if vtype and vtype != "null":
-            return variant
-        if "enum" in variant:
-            return {**variant, "type": "string"}
-    return prop_spec
 
 
 def _map_prop_to_cypher(prop_type: str, prop_spec: Dict[str, Any]) -> str:
@@ -387,7 +327,61 @@ def _cypher_type_to_json_property(cypher_type: str, name: str) -> Dict[str, Any]
 
 
 class LadybugAdapter(GraphDatabaseAdapter):
-    """LadybugDB-backed implementation of ``GraphDatabaseAdapter``."""
+    """LadybugDB-backed implementation of `GraphDatabaseAdapter`.
+
+    You don't create it directly: a `KnowledgeBase` uses it for a
+    `ladybug://` graph URI (or no URI at all) and forwards its arguments.
+    Each `Entity` model is a node table and each `Relation` model an edge
+    table between the node tables of its `subj` and `obj`.
+
+    Example:
+
+    ```python
+    import synalinks
+
+    class Person(synalinks.Entity):
+        label: str = synalinks.Field(default="Person", description="The entity label")
+        name: str = synalinks.Field(description="Person name")
+
+    class City(synalinks.Entity):
+        label: str = synalinks.Field(default="City", description="The entity label")
+        name: str = synalinks.Field(description="City name")
+
+    class LivesIn(synalinks.Relation):
+        label: str = synalinks.Field(default="LivesIn", description="The relation label")
+        subj: Person
+        obj: City
+
+    knowledge_base = synalinks.KnowledgeBase(
+        graph_uri="ladybug://./graph.lb",  # "ladybug://:memory:" for tests
+        entity_models=[Person, City],
+        relation_models=[LivesIn],
+        embedding_model=synalinks.EmbeddingModel(model="ollama/mxbai-embed-large"),
+    )
+
+    # Writing a relation upserts its endpoints, deduplicated by embedding
+    await knowledge_base.update_relations(
+        [
+            LivesIn(subj=Person(name="Alice"), obj=City(name="Paris")),
+            LivesIn(subj=Person(name="Bob"), obj=City(name="London")),
+        ]
+    )
+
+    # Entity search: BM25 full-text and vector similarity, fused by reciprocal rank
+    people = await knowledge_base.entity_hybrid_fts_search(
+        "Alice", label="Person", k=5
+    )
+
+    # Or Cypher (read-only by default)
+    rows = await knowledge_base.cypher(
+        "MATCH (p:Person)-[:LivesIn]->(c:City {name: 'Paris'}) RETURN p.name AS name"
+    )
+    ```
+
+    Without an embedding model, entities are only merged on an identical
+    key (no semantic deduplication), similarity search needs explicit
+    vectors (`vector_or_vectors=`) and hybrid search uses full-text only.
+    """
 
     def __init__(
         self,
@@ -407,6 +401,8 @@ class LadybugAdapter(GraphDatabaseAdapter):
         stemmer: Optional[str] = None,
         stopwords: Optional[str] = None,
         tokenizer: Optional[str] = None,
+        buffer_pool_size: Optional[int] = None,
+        max_db_size: Optional[int] = None,
         **kwargs,
     ):
         """Initialize the Ladybug adapter.
@@ -456,6 +452,16 @@ class LadybugAdapter(GraphDatabaseAdapter):
             tokenizer: FTS index tokenizer (Ladybug's ``tokenizer``
                 arg: ``"simple"`` (default) or ``"jieba"`` for
                 Chinese).
+            buffer_pool_size: Bytes of page cache the database may hold
+                (Ladybug's ``buffer_pool_size``). ``None`` defers to the
+                engine default, 80% of the RAM the system reports: in a
+                container that is the host's RAM, not the container's
+                limit, so pages are never evicted before the container
+                is killed. Set it there.
+            max_db_size: Bytes of address space the database reserves
+                (Ladybug's ``max_db_size``, 8 TiB by default), the
+                largest the file can grow to. ``None`` defers to the
+                engine default.
         """
         if metric not in METRICS:
             raise ValueError(f"`metric` must be one of {METRICS}, got {metric!r}")
@@ -486,6 +492,9 @@ class LadybugAdapter(GraphDatabaseAdapter):
         self.stemmer = stemmer
         self.stopwords = stopwords
         self.tokenizer = tokenizer
+        # The database's memory bounds (``None``: the engine's defaults).
+        self.buffer_pool_size = buffer_pool_size
+        self.max_db_size = max_db_size
 
         # Vector dimension: resolved lazily on the main loop at first write
         # (see `_ensure_vector_dim`) when an embedding model is configured
@@ -503,7 +512,12 @@ class LadybugAdapter(GraphDatabaseAdapter):
         # explicit `vector_dim`, tables are still created eagerly below.
         self._defer_table_creation = bool(self.embedding_model and not vector_dim)
 
-        self._db = lb.Database(self.uri)
+        # Ladybug reads 0 as "its default" for the pool, None for the size.
+        self._db = lb.Database(
+            self.uri,
+            buffer_pool_size=buffer_pool_size or 0,
+            max_db_size=max_db_size,
+        )
         self._con = lb.Connection(self._db)
 
         # Install / load extensions used by the indices below. Failures
@@ -693,40 +707,30 @@ class LadybugAdapter(GraphDatabaseAdapter):
             cols.append(normalized)
         return cols
 
-    @staticmethod
-    def _render_ddl_option_value(value: Any) -> str:
-        """Render a Python value as a Cypher literal for DDL options.
-
-        ``CREATE_VECTOR_INDEX`` / ``CREATE_FTS_INDEX`` accept their
-        optional kwargs as inline literals, not bound parameters
-        (Ladybug DDL doesn't substitute ``$`` parameters at DDL
-        time). We render bool / numeric directly and quote-escape
-        strings. The keys themselves are gated by the
-        ``_*_SUPPORTED_PARAMS`` allowlists, so the only thing we
-        have to defend on the value side is single-quote escaping
-        inside strings.
-        """
-        if isinstance(value, bool):
-            return "true" if value else "false"
-        if isinstance(value, (int, float)):
-            return str(value)
-        if isinstance(value, str):
-            escaped = value.replace("'", "''")
-            return f"'{escaped}'"
-        raise ValueError(
-            f"Unsupported DDL option value of type {type(value).__name__}: {value!r}"
-        )
-
     def _render_ddl_options(self, options: Dict[str, Any]) -> str:
         """Render an options dict as the ``, k1 := <lit>, ...`` fragment
         appended to a Ladybug DDL ``CALL`` (empty string when the
         dict is empty so the caller can interpolate unconditionally).
+
+        Values are inline literals: Ladybug DDL substitutes no ``$``
+        parameters. The keys are gated by the ``_*_SUPPORTED_PARAMS``
+        allowlists, so a string value only needs its quotes escaped.
         """
-        if not options:
-            return ""
-        return ", " + ", ".join(
-            f"{k} := {self._render_ddl_option_value(v)}" for k, v in options.items()
-        )
+        fragment = ""
+        for key, value in options.items():
+            if isinstance(value, bool):
+                literal = "true" if value else "false"
+            elif isinstance(value, (int, float)):
+                literal = str(value)
+            elif isinstance(value, str):
+                literal = "'" + value.replace("'", "''") + "'"
+            else:
+                raise ValueError(
+                    f"Unsupported DDL option value of type {type(value).__name__}: "
+                    f"{value!r}"
+                )
+            fragment += f", {key} := {literal}"
+        return fragment
 
     def _create_fts_index(self, label: str, columns: List[str]) -> None:
         """Build the FTS index for a label over the given columns.
@@ -828,10 +832,20 @@ class LadybugAdapter(GraphDatabaseAdapter):
             if normalized is None:
                 continue
 
-            prop_spec = _resolve_ref(prop_spec, defs)
+            prop_spec = resolve_ref(prop_spec, defs)
             prop_type = prop_spec.get("type")
             if not prop_type and "anyOf" in prop_spec:
-                prop_spec = _pick_anyof_variant(prop_spec, defs)
+                # An optional field is `anyOf: [{type}, {null}]`: take the first
+                # non-null variant (an enum-only one is a string).
+                for variant in prop_spec["anyOf"]:
+                    variant = resolve_ref(variant, defs)
+                    vtype = variant.get("type")
+                    if vtype and vtype != "null":
+                        prop_spec = variant
+                        break
+                    if "enum" in variant:
+                        prop_spec = {**variant, "type": "string"}
+                        break
                 prop_type = prop_spec.get("type")
             if not prop_type and "enum" in prop_spec:
                 prop_type = "string"
@@ -1092,7 +1106,7 @@ class LadybugAdapter(GraphDatabaseAdapter):
                 except Exception as e:  # noqa: BLE001
                     warnings.warn(f"Failed to drop table {name!r}: {e}")
 
-        self.close()
+        self._con.close()
         self._con = lb.Connection(self._db)
         # Absent when called from the constructor, before `_setup_schema`.
         for registry in ("_pk_keys", "_fts_columns", "_synth_models"):
@@ -1428,7 +1442,7 @@ class LadybugAdapter(GraphDatabaseAdapter):
 
         bindings["__embedding"] = embedding
         bindings["__max_dist"] = self._max_distance_for_threshold()
-        index_name = f"{label.lower()}_vec"
+        nearest = self._vector_call(label, "$__embedding", "1")
 
         # CREATE pattern with every property inline: PK, embedding,
         # and any SET-able prop alike. This is what Branch 1 fires
@@ -1439,17 +1453,13 @@ class LadybugAdapter(GraphDatabaseAdapter):
         create_clause = f"CREATE (n:{label} {{{', '.join(create_inline)}}})"
 
         query = (
-            f"CALL QUERY_VECTOR_INDEX('{label}', '{index_name}', "
-            f"$__embedding, 1) "
-            f"YIELD node, distance "
+            f"{nearest} "
             f"WITH count(CASE WHEN distance <= $__max_dist THEN 1 END) AS hits "
             f"UNWIND CASE WHEN hits = 0 THEN [1] ELSE [] END AS _ "
             f"{create_clause} "
             f"RETURN n.{pk_key} AS id "
             f"UNION "
-            f"CALL QUERY_VECTOR_INDEX('{label}', '{index_name}', "
-            f"$__embedding, 1) "
-            f"YIELD node, distance "
+            f"{nearest} "
             f"WITH node, distance WHERE distance <= $__max_dist "
             f"RETURN node.{pk_key} AS id"
         )
@@ -1603,14 +1613,16 @@ class LadybugAdapter(GraphDatabaseAdapter):
             bindings[key] = value
         set_part = " SET " + ", ".join(set_clauses) if set_clauses else ""
 
+        subj_call = self._vector_call(
+            subj_label, "$__subj_emb", "1", node="s", distance="subj_dist"
+        )
+        obj_call = self._vector_call(
+            obj_label, "$__obj_emb", "1", node="o", distance="obj_dist"
+        )
         query = (
-            f"CALL QUERY_VECTOR_INDEX('{subj_label}', "
-            f"'{subj_label.lower()}_vec', $__subj_emb, 1) "
-            f"YIELD node AS s, distance AS subj_dist "
+            f"{subj_call} "
             f"WITH s, subj_dist WHERE subj_dist <= $__max_dist "
-            f"CALL QUERY_VECTOR_INDEX('{obj_label}', "
-            f"'{obj_label.lower()}_vec', $__obj_emb, 1) "
-            f"YIELD node AS o, distance AS obj_dist "
+            f"{obj_call} "
             f"WITH s, o, subj_dist, obj_dist "
             f"WHERE obj_dist <= $__max_dist "
             f"MERGE (s)-[r:{rel_label}]->(o){set_part} "
@@ -1713,60 +1725,7 @@ class LadybugAdapter(GraphDatabaseAdapter):
         if new_label != old_label:
             if new_label in node_tables or new_label in rel_tables:
                 raise ValueError(f"rename(): a table named {new_label!r} already exists.")
-
-            # Indices are name-bound to the old label; drop them first so
-            # we can rebuild under the new naming convention afterwards.
-            # (Only NODE tables carry FTS/HNSW indices in this adapter.)
-            if kind == "NODE":
-                for table, name, idx_type in self._existing_indices():
-                    if table != old_label:
-                        continue
-                    try:
-                        if idx_type == "FTS":
-                            self._con.execute(
-                                f"CALL DROP_FTS_INDEX('{old_label}', '{name}')"
-                            )
-                        elif idx_type == "HNSW":
-                            self._con.execute(
-                                f"CALL DROP_VECTOR_INDEX('{old_label}', '{name}')"
-                            )
-                    except Exception as e:  # noqa: BLE001
-                        warnings.warn(
-                            f"rename(): failed to drop {idx_type} index "
-                            f"{name!r} on {old_label!r}: {e}"
-                        )
-
-            self._con.execute(f"ALTER TABLE {old_label} RENAME TO {new_label}")
-
-            # Migrate the per-label registries.
-            if old_label in self._pk_keys:
-                self._pk_keys[new_label] = self._pk_keys.pop(old_label)
-            self._synth_models.pop(old_label, None)
-
-            if kind == "NODE":
-                # Rebuild indices under the new label so searches that
-                # address them by the {label}_vec / {label}_fts convention
-                # keep working.
-                fts_cols = self._fts_columns.pop(old_label, None)
-                if fts_cols:
-                    self._fts_columns[new_label] = fts_cols
-                    try:
-                        self._create_fts_index(new_label, fts_cols)
-                    except Exception as e:  # noqa: BLE001
-                        warnings.warn(
-                            f"rename(): FTS index rebuild failed for "
-                            f"{new_label!r}; entity_fulltext_search results "
-                            f"may be unavailable. ({e})"
-                        )
-                if self.embedding_model and self.vector_dim:
-                    try:
-                        self._create_vector_index(new_label)
-                    except Exception as e:  # noqa: BLE001
-                        warnings.warn(
-                            f"rename(): vector index rebuild failed for "
-                            f"{new_label!r}; entity_similarity_search will "
-                            f"be unavailable. ({e})"
-                        )
+            self._rename_table(kind, old_label, new_label)
 
         # Build the post-rename symbolic model.
         if kind == "NODE":
@@ -1781,6 +1740,66 @@ class LadybugAdapter(GraphDatabaseAdapter):
             if "description" in old_schema:
                 schema["description"] = old_schema["description"]
         return SymbolicDataModel(schema=schema, name=new_label)
+
+    def _rename_table(self, kind: str, old_label: str, new_label: str) -> None:
+        """Rename the ``kind`` (``"NODE"`` / ``"REL"``) table ``old_label`` to
+        ``new_label``, its indices and the per-label registries with it."""
+        # Indices are name-bound to the old label; drop them first so
+        # we can rebuild under the new naming convention afterwards.
+        # (Only NODE tables carry FTS/HNSW indices in this adapter.)
+        if kind == "NODE":
+            for table, name, idx_type in self._existing_indices():
+                if table != old_label:
+                    continue
+                try:
+                    if idx_type == "FTS":
+                        self._con.execute(f"CALL DROP_FTS_INDEX('{old_label}', '{name}')")
+                    elif idx_type == "HNSW":
+                        self._con.execute(
+                            f"CALL DROP_VECTOR_INDEX('{old_label}', '{name}')"
+                        )
+                except Exception as e:  # noqa: BLE001
+                    warnings.warn(
+                        f"rename(): failed to drop {idx_type} index "
+                        f"{name!r} on {old_label!r}: {e}"
+                    )
+
+        self._con.execute(f"ALTER TABLE {old_label} RENAME TO {new_label}")
+
+        # Migrate the per-label registries.
+        if old_label in self._pk_keys:
+            self._pk_keys[new_label] = self._pk_keys.pop(old_label)
+        self._synth_models.pop(old_label, None)
+
+        if kind == "NODE":
+            # Rebuild indices under the new label so searches that
+            # address them by the {label}_vec / {label}_fts convention
+            # keep working.
+            self._rebuild_indices(old_label, new_label)
+
+    def _rebuild_indices(self, old_label: str, new_label: str) -> None:
+        """Recreate the FTS and vector indices of renamed NODE table
+        ``old_label`` under ``new_label``."""
+        fts_cols = self._fts_columns.pop(old_label, None)
+        if fts_cols:
+            self._fts_columns[new_label] = fts_cols
+            try:
+                self._create_fts_index(new_label, fts_cols)
+            except Exception as e:  # noqa: BLE001
+                warnings.warn(
+                    f"rename(): FTS index rebuild failed for "
+                    f"{new_label!r}; entity_fulltext_search results "
+                    f"may be unavailable. ({e})"
+                )
+        if self.embedding_model and self.vector_dim:
+            try:
+                self._create_vector_index(new_label)
+            except Exception as e:  # noqa: BLE001
+                warnings.warn(
+                    f"rename(): vector index rebuild failed for "
+                    f"{new_label!r}; entity_similarity_search will "
+                    f"be unavailable. ({e})"
+                )
 
     # ------------------------------------------------------------------
     # Get / delete
@@ -1894,9 +1913,12 @@ class LadybugAdapter(GraphDatabaseAdapter):
                 f"in `entity_models` at construction time."
             )
 
+        # The id is read before the delete: a deleted node's properties are
+        # gone on engines that enforce it (Relate), so `RETURN n.<pk>` after
+        # `DETACH DELETE n` is not portable.
         with self._execute(
             f"MATCH (n:{label}) WHERE n.{pk_key} IN $ids "
-            f"DETACH DELETE n RETURN n.{pk_key} AS id",
+            f"WITH n, n.{pk_key} AS id DETACH DELETE n RETURN id",
             {"ids": ids},
         ) as r:
             deleted = len(r.get_all())
@@ -1959,72 +1981,21 @@ class LadybugAdapter(GraphDatabaseAdapter):
         },
     }
 
-    def _entity_model_for_label(self, label: str) -> Optional[Any]:
-        """Look up a registered entity model class by its label.
-
-        Used by `detect_communities` to reconstruct typed
-        Pydantic instances from raw node structs: the user passed
-        ``Person`` / ``City`` etc. at construction time and we want
-        the returned KnowledgeGraphs to round-trip through those
-        types instead of collapsing to the base `Entity`.
-        """
-        for model in self.entity_models:
-            try:
-                if sanitize_label(model.get_schema()["title"]) == label:
-                    return model
-            except Exception:  # noqa: BLE001
-                continue
-        return None
-
-    def _relation_model_for_label(self, label: str) -> Optional[Any]:
-        """Look up a registered relation model class by its label."""
-        for model in self.relation_models:
-            try:
-                if sanitize_label(model.get_schema()["title"]) == label:
-                    return model
-            except Exception:  # noqa: BLE001
-                continue
-        return None
-
     @staticmethod
-    def _json_type_to_python(spec: Dict[str, Any]):
-        """Map a JSON-schema property type to a Python type for model synth."""
-        mapping = {
-            "string": str,
-            "integer": int,
-            "number": float,
-            "boolean": bool,
-            "array": list,
-            "object": dict,
-        }
-        return mapping.get(spec.get("type"), Any)
+    def _model_for_label(models, label: str) -> Optional[Any]:
+        """The registered entity or relation model whose title is ``label``.
 
-    def _synth_entity_model(self, label: str):
-        """Synthesize a generic ``Entity`` subclass for an unregistered label.
-
-        Free-form graphs carry labels with no matching ``entity_models``
-        class, so reconstructing them as the bare `Entity` would
-        drop every property but ``label``. Instead, build a Pydantic
-        model from the table's introspected columns (cached per label)
-        so ``name`` and any other stored field survive read-back. Fields
-        are optional with a ``None`` default so partial rows still
-        validate. Returns ``None`` when the table can't be introspected.
+        Read-backs (e.g. `detect_communities`) round-trip through the user's
+        own classes (``Person``, ``City``) instead of collapsing to the base
+        `Entity` / `Relation`. ``None`` when no registered model matches.
         """
-        if label in self._synth_models:
-            return self._synth_models[label]
-        try:
-            schema = self._node_table_to_json_schema(label)
-        except Exception:  # noqa: BLE001
-            self._synth_models[label] = None
-            return None
-        fields: Dict[str, Any] = {}
-        for name, spec in (schema.get("properties") or {}).items():
-            if name == "label":
-                continue  # provided by the Entity base
-            fields[name] = (Optional[self._json_type_to_python(spec)], None)
-        model = create_model(label, __base__=Entity, **fields)
-        self._synth_models[label] = model
-        return model
+        for model in models:
+            try:
+                if sanitize_label(model.get_schema()["title"]) == label:
+                    return model
+            except Exception:  # noqa: BLE001
+                continue
+        return None
 
     def _build_entity_instance(self, label: str, node: Dict[str, Any]):
         """Construct an Entity-typed instance from a Ladybug node struct.
@@ -2037,7 +2008,34 @@ class LadybugAdapter(GraphDatabaseAdapter):
         resolves or validation fails.
         """
         clean = self._node_to_json(node, label)
-        model = self._entity_model_for_label(label) or self._synth_entity_model(label)
+        model = self._model_for_label(self.entity_models, label)
+        if model is None:
+            # A free-form label: a model built from the table's columns (cached
+            # per label), each optional, so stored fields survive read-back.
+            if label not in self._synth_models:
+                self._synth_models[label] = None
+                try:
+                    schema = self._node_table_to_json_schema(label)
+                except Exception:  # noqa: BLE001
+                    schema = None
+                if schema is not None:
+                    types = {
+                        "string": str,
+                        "integer": int,
+                        "number": float,
+                        "boolean": bool,
+                        "array": list,
+                        "object": dict,
+                    }
+                    fields = {
+                        name: (Optional[types.get(spec.get("type"), Any)], None)
+                        for name, spec in (schema.get("properties") or {}).items()
+                        if name != "label"  # provided by the Entity base
+                    }
+                    self._synth_models[label] = create_model(
+                        label, __base__=Entity, **fields
+                    )
+            model = self._synth_models[label]
         if model is not None:
             try:
                 return model(**clean)
@@ -2060,7 +2058,7 @@ class LadybugAdapter(GraphDatabaseAdapter):
         """Construct a Relation-typed instance from a Ladybug edge struct."""
         subj = self._build_entity_instance(subj_label, subj_node)
         obj = self._build_entity_instance(obj_label, obj_node)
-        rel_model = self._relation_model_for_label(rel_label)
+        rel_model = self._model_for_label(self.relation_models, rel_label)
         if rel_model is not None:
             props = {
                 key: value
@@ -2158,6 +2156,49 @@ class LadybugAdapter(GraphDatabaseAdapter):
         if ef_search is None:
             return {}
         return {"efs": ef_search}
+
+    # The engine-specific index calls. Every search and upsert builds its
+    # Cypher around these three, so an adapter for another Cypher engine
+    # (`RelateAdapter`) overrides them and inherits the rest.
+
+    def _vector_call(
+        self,
+        label: str,
+        vector: str,
+        k: str,
+        kwargs_fragment: str = "",
+        node: str = "node",
+        distance: str = "distance",
+    ) -> str:
+        """``CALL`` the vector index of ``label`` for the ``k`` nodes nearest to
+        ``vector``, yielding them as ``node`` with their ``distance`` (lower is
+        closer). ``vector`` and ``k`` are Cypher expressions (``"$vec"``,
+        ``"1"``); ``kwargs_fragment`` comes from `_build_algo_kwargs`."""
+        yielded = (
+            "node, distance"
+            if (node, distance) == ("node", "distance")
+            else f"node AS {node}, distance AS {distance}"
+        )
+        return (
+            f"CALL QUERY_VECTOR_INDEX('{label}', '{label.lower()}_vec', "
+            f"{vector}, {k}{kwargs_fragment}) YIELD {yielded}"
+        )
+
+    def _fulltext_call(
+        self, label: str, query: str, k: str, kwargs_fragment: str = ""
+    ) -> str:
+        """``CALL`` the full-text index of ``label`` for the top ``k`` matches of
+        ``query`` (a Cypher expression), exposing ``node`` and its BM25 ``score``
+        (higher is better)."""
+        return (
+            f"CALL QUERY_FTS_INDEX('{label}', '{label.lower()}_fts', {query}, "
+            f"top := {k}{kwargs_fragment})"
+        )
+
+    def _fulltext_query_text(self, text: str, conjunctive: bool) -> str:
+        """The query text `_fulltext_call` is bound to. Ladybug takes the text as
+        is (``conjunctive`` travels as a procedure kwarg)."""
+        return text
 
     def _build_algo_kwargs(
         self,
@@ -2307,33 +2348,9 @@ class LadybugAdapter(GraphDatabaseAdapter):
                 f"multi-label clustering."
             )
 
-        algo_spec = self._COMMUNITY_ALGORITHMS[algorithm]
-        community_column = algo_spec["column"]
-
-        # Build the keyword-arg fragment from the user's params, but
-        # only forward keys the algorithm actually accepts. This keeps
-        # the cross-algorithm signature stable on our side while
-        # quietly dropping params Ladybug doesn't know about for the
-        # selected algo.
-        algo_kwargs: Dict[str, Any] = {}
-        if max_iterations is not None:
-            algo_kwargs["maxIterations"] = max_iterations
-        kwargs_fragment, kwargs_bind = self._build_algo_kwargs(
-            algo_kwargs, algo_spec["supported_params"]
+        rows = self._community_rows(
+            algorithm, sanitized_nodes, sanitized_rels, max_iterations
         )
-
-        with self._projected_graph(
-            sanitized_nodes, sanitized_rels, purpose="community detection"
-        ) as proj_name:
-            # node._LABEL / node._ID are Ladybug internals; we return
-            # the whole struct and unpack in Python so we can also
-            # look up the per-label PK via ``self._pk_keys``.
-            rows = self._con.execute(
-                f"CALL {algorithm.upper()}('{proj_name}'"
-                f"{kwargs_fragment}) "
-                f"RETURN node, {community_column} AS comm_id",
-                kwargs_bind,
-            ).get_all()
 
         # Assign each node to a community. Louvain marks isolated
         # nodes (degree 0) with ``-1``; we promote them to their own
@@ -2413,6 +2430,42 @@ class LadybugAdapter(GraphDatabaseAdapter):
             kgs.append(KnowledgeGraph(entities=entities, relations=relations))
         return KnowledgeGraphs(knowledge_graphs=kgs)
 
+    def _community_rows(
+        self,
+        algorithm: str,
+        node_labels: List[str],
+        rel_labels: List[str],
+        max_iterations: Optional[int],
+    ) -> List[tuple]:
+        """``[(node, community_id), ...]`` for every node of ``node_labels``,
+        computed by the ``algo`` extension. ``node`` is the raw node struct
+        (``_LABEL`` / ``_ID`` plus properties); Louvain gives isolated nodes
+        community ``-1``."""
+        algo_spec = self._COMMUNITY_ALGORITHMS[algorithm]
+        community_column = algo_spec["column"]
+
+        # Build the keyword-arg fragment from the user's params, but
+        # only forward keys the algorithm actually accepts. This keeps
+        # the cross-algorithm signature stable on our side while
+        # quietly dropping params Ladybug doesn't know about for the
+        # selected algo.
+        algo_kwargs: Dict[str, Any] = {}
+        if max_iterations is not None:
+            algo_kwargs["maxIterations"] = max_iterations
+        kwargs_fragment, kwargs_bind = self._build_algo_kwargs(
+            algo_kwargs, algo_spec["supported_params"]
+        )
+
+        with self._projected_graph(
+            node_labels, rel_labels, purpose="community detection"
+        ) as proj_name:
+            return self._con.execute(
+                f"CALL {algorithm.upper()}('{proj_name}'"
+                f"{kwargs_fragment}) "
+                f"RETURN node, {community_column} AS comm_id",
+                kwargs_bind,
+            ).get_all()
+
     # ------------------------------------------------------------------
     # PageRank
     # ------------------------------------------------------------------
@@ -2477,25 +2530,14 @@ class LadybugAdapter(GraphDatabaseAdapter):
         if not sanitized_nodes:
             return format_search_results([], output_format)
 
-        algo_kwargs: Dict[str, Any] = {
-            "dampingFactor": damping_factor,
-            "maxIterations": max_iterations,
-        }
-        if tolerance is not None:
-            algo_kwargs["tolerance"] = tolerance
-        if normalize_initial is not None:
-            algo_kwargs["normalizeInitial"] = normalize_initial
-        kwargs_fragment, kwargs_bind = self._build_algo_kwargs(
-            algo_kwargs, self._PAGERANK_SUPPORTED_PARAMS
+        rows = self._pagerank_rows(
+            sanitized_nodes,
+            sanitized_rels,
+            damping_factor=damping_factor,
+            max_iterations=max_iterations,
+            tolerance=tolerance,
+            normalize_initial=normalize_initial,
         )
-
-        with self._projected_graph(
-            sanitized_nodes, sanitized_rels, purpose="pagerank"
-        ) as proj_name:
-            rows = self._con.execute(
-                f"CALL PAGE_RANK('{proj_name}'{kwargs_fragment}) RETURN node, rank",
-                kwargs_bind,
-            ).get_all()
 
         # Shape rows into [{<pk>: <pk_value>, "label": ..., "node": ...,
         # "rank": ...}]. The pk column name varies per label, mirroring
@@ -2517,6 +2559,36 @@ class LadybugAdapter(GraphDatabaseAdapter):
         if k is not None:
             records = records[:k]
         return format_search_results(records, output_format)
+
+    def _pagerank_rows(
+        self,
+        node_labels: List[str],
+        rel_labels: List[str],
+        *,
+        damping_factor: float,
+        max_iterations: int,
+        tolerance: Optional[float],
+        normalize_initial: Optional[bool],
+    ) -> List[tuple]:
+        """``[(node, rank), ...]`` for every node of ``node_labels``, computed
+        by the ``algo`` extension's ``PAGE_RANK``."""
+        algo_kwargs: Dict[str, Any] = {
+            "dampingFactor": damping_factor,
+            "maxIterations": max_iterations,
+        }
+        if tolerance is not None:
+            algo_kwargs["tolerance"] = tolerance
+        if normalize_initial is not None:
+            algo_kwargs["normalizeInitial"] = normalize_initial
+        kwargs_fragment, kwargs_bind = self._build_algo_kwargs(
+            algo_kwargs, self._PAGERANK_SUPPORTED_PARAMS
+        )
+
+        with self._projected_graph(node_labels, rel_labels, purpose="pagerank") as proj:
+            return self._con.execute(
+                f"CALL PAGE_RANK('{proj}'{kwargs_fragment}) RETURN node, rank",
+                kwargs_bind,
+            ).get_all()
 
     # ------------------------------------------------------------------
     # GraphRAG-style local / global search
@@ -2604,7 +2676,6 @@ class LadybugAdapter(GraphDatabaseAdapter):
         if not vectors:
             return KnowledgeGraph(entities=[], relations=[])
 
-        vec_index = f"{label.lower()}_vec"
         vec_kwargs_frag, vec_kwargs_bind = self._build_algo_kwargs(
             self._collect_vector_query_kwargs(ef_search),
             self._VECTOR_QUERY_SUPPORTED_PARAMS,
@@ -2618,13 +2689,14 @@ class LadybugAdapter(GraphDatabaseAdapter):
             f"-[:{rel}*1..{max_hops}]-" if rel is not None else f"-[*1..{max_hops}]-"
         )
 
+        seed_call = self._vector_call(
+            label, "$vec", "$k", vec_kwargs_frag, node="seed", distance="dist"
+        )
         query = (
-            f"CALL QUERY_VECTOR_INDEX('{label}', '{vec_index}', "
-            f"$vec, $k{vec_kwargs_frag}) "
-            f"YIELD node AS seed, distance AS dist "
+            f"{seed_call} "
             f"WITH seed, dist WHERE {seed_filter} "
             f"OPTIONAL MATCH p = (seed){hop_pattern}(n) "
-            f"RETURN seed, nodes(p) AS nodes, rels(p) AS rels"
+            f"RETURN seed, nodes(p) AS nodes, relationships(p) AS rels"
         )
 
         # Pass 1: collect every node struct (indexed by internal id so
@@ -2694,6 +2766,15 @@ class LadybugAdapter(GraphDatabaseAdapter):
         """Return the set of column names on NODE table ``label``."""
         rows = self._con.execute(f"CALL TABLE_INFO('{label}') RETURN *").get_all()
         return {col_name for _, col_name, _, _, _ in rows}
+
+    def _add_stamp_columns(self, label: str) -> None:
+        """Add the ``community`` / ``rank`` columns `build_communities` writes
+        to NODE table ``label``, when it lacks them."""
+        existing = self._node_columns(label)
+        if self._COMMUNITY_COLUMN not in existing:
+            self._con.execute(f"ALTER TABLE {label} ADD {self._COMMUNITY_COLUMN} INT64")
+        if self._RANK_COLUMN not in existing:
+            self._con.execute(f"ALTER TABLE {label} ADD {self._RANK_COLUMN} DOUBLE")
 
     async def build_communities(
         self,
@@ -2780,7 +2861,7 @@ class LadybugAdapter(GraphDatabaseAdapter):
         # the reserved names; stamping would clobber that field, and
         # the strip in _node_to_json would hide it, so fail loudly.
         for label in touched_labels:
-            model = self._entity_model_for_label(label)
+            model = self._model_for_label(self.entity_models, label)
             if model is not None:
                 try:
                     declared = set(model.get_schema().get("properties", {}))
@@ -2794,13 +2875,7 @@ class LadybugAdapter(GraphDatabaseAdapter):
                         f"{self._COMMUNITY_COLUMN!r}/{self._RANK_COLUMN!r} as "
                         f"internal columns. Rename the conflicting field(s)."
                     )
-            existing = self._node_columns(label)
-            if self._COMMUNITY_COLUMN not in existing:
-                self._con.execute(
-                    f"ALTER TABLE {label} ADD {self._COMMUNITY_COLUMN} INT64"
-                )
-            if self._RANK_COLUMN not in existing:
-                self._con.execute(f"ALTER TABLE {label} ADD {self._RANK_COLUMN} DOUBLE")
+            self._add_stamp_columns(label)
 
         # Write community + rank back, one node at a time (Ladybug binds
         # scalar params per statement; same per-node write shape as the
@@ -3107,8 +3182,7 @@ class LadybugAdapter(GraphDatabaseAdapter):
         best: Dict[Any, Dict[str, Any]] = {}
         for vec in vectors:
             with self._execute(
-                f"CALL QUERY_VECTOR_INDEX('{label}', "
-                f"'{label.lower()}_vec', $vec, $k{vec_kwargs_frag}) "
+                f"{self._vector_call(label, '$vec', '$k', vec_kwargs_frag)} "
                 f"RETURN node.{pk_key} AS {pk_key}, node, distance",
                 {"vec": vec, "k": k, **vec_kwargs_bind},
             ) as r:
@@ -3174,13 +3248,15 @@ class LadybugAdapter(GraphDatabaseAdapter):
         # ``id``); the Python dedup keys off it directly.
         pk_key = self._pk_keys.get(label, "id")
         best: Dict[Any, Dict[str, Any]] = {}
-        index_name = f"{label.lower()}_fts"
         for query_text in texts:
             with self._execute(
-                f"CALL QUERY_FTS_INDEX('{label}', '{index_name}', $q, "
-                f"top := $k{fts_kwargs_frag}) "
+                f"{self._fulltext_call(label, '$q', '$k', fts_kwargs_frag)} "
                 f"RETURN node.{pk_key} AS {pk_key}, node, score",
-                {"q": query_text, "k": k, **fts_kwargs_bind},
+                {
+                    "q": self._fulltext_query_text(query_text, conjunctive),
+                    "k": k,
+                    **fts_kwargs_bind,
+                },
             ) as r:
                 cols = r.get_column_names()
                 for row in r.get_all():
@@ -3546,8 +3622,6 @@ class LadybugAdapter(GraphDatabaseAdapter):
         nodes: Dict[str, Any] = {}
 
         pk_key = self._pk_keys.get(label, "id")
-        fts_index = f"{label.lower()}_fts"
-        vec_index = f"{label.lower()}_vec"
         # Widen each branch's candidate pool to 5*k before RRF fusion.
         # If we asked each branch for only k results, the actual top-k
         # by combined score is often outside one branch's top-k,
@@ -3563,8 +3637,7 @@ class LadybugAdapter(GraphDatabaseAdapter):
         )
         for keyword_text, vec in zip(keyword_list, vectors):
             vec_branch = (
-                f"CALL QUERY_VECTOR_INDEX('{label}', '{vec_index}', "
-                f"$vec, $candidate_k{vec_kwargs_frag}) "
+                f"{self._vector_call(label, '$vec', '$candidate_k', vec_kwargs_frag)} "
                 f"RETURN node.{pk_key} AS {pk_key}, node AS node, "
                 f"distance AS metric, 'vec' AS source"
             )
@@ -3576,14 +3649,16 @@ class LadybugAdapter(GraphDatabaseAdapter):
             # The BM25 branch only runs when a keyword is available for
             # this slot (a vectors-only call with no keywords skips it).
             if keyword_text is not None:
+                fts_call = self._fulltext_call(
+                    label, "$q", "$candidate_k", fts_kwargs_frag
+                )
                 query = (
-                    f"CALL QUERY_FTS_INDEX('{label}', '{fts_index}', $q, "
-                    f"top := $candidate_k{fts_kwargs_frag}) "
+                    f"{fts_call} "
                     f"RETURN node.{pk_key} AS {pk_key}, node AS node, "
                     f"score AS metric, 'fts' AS source "
                     f"UNION ALL " + vec_branch
                 )
-                bindings["q"] = keyword_text
+                bindings["q"] = self._fulltext_query_text(keyword_text, conjunctive)
                 bindings.update(fts_kwargs_bind)
             else:
                 query = vec_branch
@@ -3759,9 +3834,6 @@ class LadybugAdapter(GraphDatabaseAdapter):
         if not vectors:
             return format_search_results([], output_format)
 
-        subj_vec_index = f"{subj_label.lower()}_vec"
-        obj_vec_index = f"{obj_label.lower()}_vec"
-
         vec_kwargs_frag, vec_kwargs_bind = self._build_algo_kwargs(
             self._collect_vector_query_kwargs(ef_search),
             self._VECTOR_QUERY_SUPPORTED_PARAMS,
@@ -3772,18 +3844,20 @@ class LadybugAdapter(GraphDatabaseAdapter):
         # ``__subj_pk`` / ``__obj_pk`` decouple the Cypher result
         # from the user-facing PK column names; Python re-flattens
         # them with collision handling in `_flatten_endpoint_pks`.
+        subj_call = self._vector_call(
+            subj_label, "$vec", "$k", vec_kwargs_frag, node="s", distance="d"
+        )
+        obj_call = self._vector_call(
+            obj_label, "$vec", "$k", vec_kwargs_frag, node="o", distance="d"
+        )
         query = (
-            f"CALL QUERY_VECTOR_INDEX('{subj_label}', '{subj_vec_index}', "
-            f"$vec, $k{vec_kwargs_frag}) "
-            f"YIELD node AS s, distance AS d "
+            f"{subj_call} "
             f"MATCH (s)-[r:{label}]->(o:{obj_label}) "
             f"RETURN s AS subj, r AS rel, o AS obj, d AS distance, "
             f"s.{subj_pk} AS __subj_pk, o.{obj_pk} AS __obj_pk, "
             f"'subj' AS matched_on "
             f"UNION ALL "
-            f"CALL QUERY_VECTOR_INDEX('{obj_label}', '{obj_vec_index}', "
-            f"$vec, $k{vec_kwargs_frag}) "
-            f"YIELD node AS o, distance AS d "
+            f"{obj_call} "
             f"MATCH (s:{subj_label})-[r:{label}]->(o) "
             f"RETURN s AS subj, r AS rel, o AS obj, d AS distance, "
             f"s.{subj_pk} AS __subj_pk, o.{obj_pk} AS __obj_pk, "
@@ -4171,7 +4245,7 @@ class LadybugAdapter(GraphDatabaseAdapter):
              valid hop count. When ``label`` is set, the pattern
              tightens to ``[:label*min..max]`` so every hop must be
              of that type.
-          6. Return ``nodes(p)`` / ``rels(p)`` / ``length(p)`` along
+          6. Return ``nodes(p)`` / ``relationships(p)`` / ``length(p)`` along
              with the two distances.
 
         Same chained-CALL shape `_merge_relation_by_vector`
@@ -4232,9 +4306,6 @@ class LadybugAdapter(GraphDatabaseAdapter):
                 f"represents one (subj, obj) query."
             )
 
-        subj_vec_index = f"{subj_label.lower()}_vec"
-        obj_vec_index = f"{obj_label.lower()}_vec"
-
         vec_kwargs_frag, vec_kwargs_bind = self._build_algo_kwargs(
             self._collect_vector_query_kwargs(ef_search),
             self._VECTOR_QUERY_SUPPORTED_PARAMS,
@@ -4253,18 +4324,20 @@ class LadybugAdapter(GraphDatabaseAdapter):
         else:
             path_pattern = f"-[*{min_hops}..{max_hops}]->"
 
+        subj_call = self._vector_call(
+            subj_label, "$subj_vec", "$k", vec_kwargs_frag, node="s", distance="subj_dist"
+        )
+        obj_call = self._vector_call(
+            obj_label, "$obj_vec", "$k", vec_kwargs_frag, node="o", distance="obj_dist"
+        )
         query = (
-            f"CALL QUERY_VECTOR_INDEX('{subj_label}', '{subj_vec_index}', "
-            f"$subj_vec, $k{vec_kwargs_frag}) "
-            f"YIELD node AS s, distance AS subj_dist "
+            f"{subj_call} "
             f"WITH s, subj_dist WHERE {subj_filter} "
-            f"CALL QUERY_VECTOR_INDEX('{obj_label}', '{obj_vec_index}', "
-            f"$obj_vec, $k{vec_kwargs_frag}) "
-            f"YIELD node AS o, distance AS obj_dist "
+            f"{obj_call} "
             f"WITH s, o, subj_dist, obj_dist WHERE {obj_filter} "
             f"MATCH p = (s){path_pattern}(o) "
             f"RETURN s AS subj, o AS obj, "
-            f"nodes(p) AS nodes, rels(p) AS rels, length(p) AS length, "
+            f"nodes(p) AS nodes, relationships(p) AS rels, length(p) AS length, "
             f"subj_dist AS subj_distance, obj_dist AS obj_distance, "
             f"s.{subj_pk} AS __subj_pk, o.{obj_pk} AS __obj_pk"
         )
@@ -4588,7 +4661,7 @@ class LadybugAdapter(GraphDatabaseAdapter):
             f"MATCH p = (s:{subj_label}){path_pattern}(o:{obj_label}) "
             f"WHERE s.{subj_pk} IN $subj_pks AND o.{obj_pk} IN $obj_pks "
             f"RETURN s AS subj, o AS obj, "
-            f"nodes(p) AS nodes, rels(p) AS rels, length(p) AS length, "
+            f"nodes(p) AS nodes, relationships(p) AS rels, length(p) AS length, "
             f"s.{subj_pk} AS __subj_pk, o.{obj_pk} AS __obj_pk",
             {
                 "subj_pks": list(subj_score.keys()),
@@ -4733,7 +4806,7 @@ class LadybugAdapter(GraphDatabaseAdapter):
             f"MATCH p = (s:{subj_label}){path_pattern}(o:{obj_label}) "
             f"WHERE s.{subj_pk} IN $subj_pks AND o.{obj_pk} IN $obj_pks "
             f"RETURN s AS subj, o AS obj, "
-            f"nodes(p) AS nodes, rels(p) AS rels, length(p) AS length, "
+            f"nodes(p) AS nodes, relationships(p) AS rels, length(p) AS length, "
             f"s.{subj_pk} AS __subj_pk, o.{obj_pk} AS __obj_pk",
             {
                 "subj_pks": list(subj_score.keys()),
@@ -4865,7 +4938,7 @@ class LadybugAdapter(GraphDatabaseAdapter):
             f"MATCH p = (s:{subj_label}){path_pattern}(o:{obj_label}) "
             f"WHERE s.{subj_pk} IN $subj_pks AND o.{obj_pk} IN $obj_pks "
             f"RETURN s AS subj, o AS obj, "
-            f"nodes(p) AS nodes, rels(p) AS rels, length(p) AS length, "
+            f"nodes(p) AS nodes, relationships(p) AS rels, length(p) AS length, "
             f"s.{subj_pk} AS __subj_pk, o.{obj_pk} AS __obj_pk",
             {
                 "subj_pks": list(subj_pks),
@@ -5032,7 +5105,7 @@ class LadybugAdapter(GraphDatabaseAdapter):
             f"MATCH p = (s:{subj_label}){path_pattern}(o:{obj_label}) "
             f"WHERE s.{subj_pk} IN $subj_pks AND o.{obj_pk} IN $obj_pks "
             f"RETURN s AS subj, o AS obj, "
-            f"nodes(p) AS nodes, rels(p) AS rels, length(p) AS length, "
+            f"nodes(p) AS nodes, relationships(p) AS rels, length(p) AS length, "
             f"s.{subj_pk} AS __subj_pk, o.{obj_pk} AS __obj_pk",
             {
                 "subj_pks": list(subj_score.keys()),
@@ -5090,9 +5163,18 @@ class LadybugAdapter(GraphDatabaseAdapter):
     # ------------------------------------------------------------------
 
     def close(self) -> None:
-        """Close the underlying Ladybug connection. Idempotent."""
+        """Close the Ladybug connection and database. Idempotent.
+
+        Closing the database is what gives back its address space: each open
+        one reserves `max_db_size` (8 TiB by default) of the process's 128 TiB,
+        so about 15 can be open at once.
+        """
         try:
             self._con.close()
+        except Exception:
+            pass
+        try:
+            self._db.close()
         except Exception:
             pass
 

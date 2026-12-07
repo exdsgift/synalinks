@@ -14,6 +14,7 @@ from synalinks.src.backend.common.symbolic_data_model import SymbolicDataModel
 from synalinks.src.metrics.batch_metric import BatchMetric
 from synalinks.src.rewards.batch_reward import BatchReward
 from synalinks.src.utils.naming import get_object_name
+from synalinks.src.utils.python_utils import accepts_argument
 from synalinks.src.utils.tracking import Tracker
 
 
@@ -27,14 +28,22 @@ class MetricsList(metrics_module.Metric):
         for m in self.metrics:
             await m.update_state(y_true, y_pred)
 
-    async def update_state_batch(self, y_true_batch, y_pred_batch):
-        """Update over a whole batch: batch metrics once, others per-sample."""
+    async def update_state_batch(self, y_true_batch, y_pred_batch, x_batch=None):
+        """Update over a whole batch: batch metrics once, others per-sample.
+
+        A metric whose `update_state` declares `x` also gets the inputs.
+        """
+        if x_batch is None:
+            x_batch = [None] * len(y_pred_batch)
         for m in self.metrics:
+            takes_x = accepts_argument(m.update_state, "x")
             if isinstance(m, BatchMetric):
-                await m.update_state(y_true_batch, y_pred_batch)
+                kwargs = {"x": x_batch} if takes_x else {}
+                await m.update_state(y_true_batch, y_pred_batch, **kwargs)
             else:
-                for y_t, y_p in zip(y_true_batch, y_pred_batch):
-                    await m.update_state(y_t, y_p)
+                for y_t, y_p, x in zip(y_true_batch, y_pred_batch, x_batch):
+                    kwargs = {"x": x} if takes_x else {}
+                    await m.update_state(y_t, y_p, **kwargs)
 
     def reset_state(self):
         for m in self.metrics:
@@ -42,6 +51,10 @@ class MetricsList(metrics_module.Metric):
 
     def get_result(self):
         return {m.name: m.result() for m in self.metrics}
+
+    async def close(self):
+        for metric in self.metrics:
+            await metric.close()
 
     def get_config(self):
         raise NotImplementedError
@@ -161,19 +174,6 @@ class CompileMetrics(metrics_module.Metric):
         y_true = self._flatten_y(y_true)
 
         metrics = self._user_metrics
-        self._flat_metrics = self._build_metrics_set(
-            metrics,
-            num_outputs,
-            output_names,
-            y_true,
-            y_pred,
-            argument_name="metrics",
-        )
-        self.built = True
-
-    def _build_metrics_set(
-        self, metrics, num_outputs, output_names, y_true, y_pred, argument_name
-    ):
         flat_metrics = []
         if isinstance(metrics, dict):
             # Without output names the dict-keyed form is meaningless: the
@@ -182,16 +182,16 @@ class CompileMetrics(metrics_module.Metric):
             # on ``None``.
             if output_names is None:
                 raise ValueError(
-                    f"Argument `{argument_name}` can only be provided as a "
+                    f"Argument `metrics` can only be provided as a "
                     "dict when the program also returns a dict of outputs. "
-                    f"Received {argument_name}={metrics}"
+                    f"Received metrics={metrics}"
                 )
             for name in metrics.keys():
                 if name not in output_names:
                     raise ValueError(
-                        f"In the dict argument `{argument_name}`, key "
+                        f"In the dict argument `metrics`, key "
                         f"'{name}' does not correspond to any program "
-                        f"output. Received:\n{argument_name}={metrics}"
+                        f"output. Received:\nmetrics={metrics}"
                     )
         if num_outputs == 1:
             if not metrics:
@@ -203,9 +203,9 @@ class CompileMetrics(metrics_module.Metric):
                     metrics = [metrics]
                 if not all(is_function_like(m) for m in metrics):
                     raise ValueError(
-                        f"Expected all entries in the `{argument_name}` list "
+                        f"Expected all entries in the `metrics` list "
                         f"to be metric objects. Received instead:\n"
-                        f"{argument_name}={metrics}"
+                        f"metrics={metrics}"
                     )
                 flat_metrics.append(
                     MetricsList(
@@ -221,9 +221,9 @@ class CompileMetrics(metrics_module.Metric):
                 if len(metrics) != len(y_pred):
                     raise ValueError(
                         "For a program with multiple outputs, "
-                        f"when providing the `{argument_name}` argument as a "
+                        f"when providing the `metrics` argument as a "
                         "list, it should have as many entries as the program has "
-                        f"outputs. Received:\n{argument_name}={metrics}\nof "
+                        f"outputs. Received:\nmetrics={metrics}\nof "
                         f"length {len(metrics)} whereas the program has "
                         f"{len(y_pred)} outputs."
                     )
@@ -234,7 +234,7 @@ class CompileMetrics(metrics_module.Metric):
                     if not all(is_function_like(e) for e in mls):
                         raise ValueError(
                             f"All entries in the sublists of the "
-                            f"`{argument_name}` list should be metric objects. "
+                            f"`metrics` list should be metric objects. "
                             f"Found the following sublist with unknown "
                             f"types: {mls}"
                         )
@@ -246,14 +246,14 @@ class CompileMetrics(metrics_module.Metric):
                     )
             elif isinstance(metrics, dict):
                 # ``output_names is None`` is already rejected at the top
-                # of this function for dict-shaped metrics.
+                # of this block for dict-shaped metrics.
                 for name in metrics.keys():
                     if not isinstance(metrics[name], list):
                         metrics[name] = [metrics[name]]
                     if not all(is_function_like(e) for e in metrics[name]):
                         raise ValueError(
                             f"All entries in the sublists of the "
-                            f"`{argument_name}` dict should be metric objects. "
+                            f"`metrics` dict should be metric objects. "
                             f"At key '{name}', found the following sublist "
                             f"with unknown types: {metrics[name]}"
                         )
@@ -271,7 +271,8 @@ class CompileMetrics(metrics_module.Metric):
                         )
                     else:
                         flat_metrics.append(None)
-        return flat_metrics
+        self._flat_metrics = flat_metrics
+        self.built = True
 
     def _flatten_y(self, y):
         if isinstance(y, dict) and self.output_names:
@@ -291,7 +292,7 @@ class CompileMetrics(metrics_module.Metric):
             if m is not None:
                 await m.update_state(y_t, y_p)
 
-    async def update_state_batch(self, y_true_batch, y_pred_batch):
+    async def update_state_batch(self, y_true_batch, y_pred_batch, x_batch=None):
         """Update every metric over a whole batch.
 
         `BatchMetric` instances (e.g. `PassAtK`) receive the full per-output
@@ -309,7 +310,7 @@ class CompileMetrics(metrics_module.Metric):
                 continue
             y_t_batch = [sample[i] for sample in y_true_flat]
             y_p_batch = [sample[i] for sample in y_pred_flat]
-            await m.update_state_batch(y_t_batch, y_p_batch)
+            await m.update_state_batch(y_t_batch, y_p_batch, x_batch)
 
     def reset_state(self):
         if not self.built:
@@ -352,6 +353,16 @@ class CompileMetrics(metrics_module.Metric):
                     results[name] = m.result()
 
         return results
+
+    async def close(self):
+        """Close every metric compiled in, built or user-passed. Idempotent."""
+        seen = set()
+        # A program compiled but never run has built nothing yet.
+        built = getattr(self, "_flat_metrics", None) or []
+        for metric in [*built, *tree.flatten(self._user_metrics)]:
+            if isinstance(metric, metrics_module.Metric) and id(metric) not in seen:
+                seen.add(id(metric))
+                await metric.close()
 
     def get_config(self):
         raise NotImplementedError
@@ -511,6 +522,9 @@ class CompileReward(rewards_module.Reward):
             )
 
     def build(self, y_true, y_pred):
+        if y_true is None:
+            # No labels: every output is graded without a target (a judge).
+            y_true = tree.map_structure(lambda _: None, y_pred)
         reward = self._user_reward
         reward_weights = self._user_reward_weights
         flat_output_names = self.output_names
@@ -587,7 +601,18 @@ class CompileReward(rewards_module.Reward):
         try:
             output_names = tree.pack_sequence_as(y_pred, flat_output_names)
         except Exception:
-            inferred_flat_output_names = self._get_y_pred_output_names(y_pred)
+            flat_y_pred = tree.flatten(y_pred)
+            if all((isinstance(x, SymbolicDataModel) for x in flat_y_pred)):
+                inferred_flat_output_names = []
+                for data_model in flat_y_pred:
+                    if hasattr(data_model, "_synalinks_history"):
+                        inferred_flat_output_names.append(
+                            data_model._synalinks_history.operation.name
+                        )
+                    else:
+                        inferred_flat_output_names.append(data_model.name)
+            else:
+                inferred_flat_output_names = [None] * len(flat_y_pred)
             output_names = tree.pack_sequence_as(y_pred, inferred_flat_output_names)
 
         if not tree.is_nested(reward):
@@ -597,26 +622,17 @@ class CompileReward(rewards_module.Reward):
 
         # Add `Mean` metric to the tracker for each reward.
         if len(self._flat_rewards) > 1:
-            for _reward in self._flat_rewards:
-                name = _reward.name + "_reward"
-                self._tracker.add_to_store("metrics", metrics_module.Mean(name=name))
+            names = [_reward.name for _reward in self._flat_rewards]
+            for i, name in enumerate(names):
+                if names.count(name) > 1:
+                    name = f"{name}_{i}"
+                self._tracker.add_to_store(
+                    "metrics", metrics_module.Mean(name=name + "_reward")
+                )
 
         self._y_pred_build_structure = tree.map_structure(lambda x: None, y_pred)
         self._y_true_build_structure = tree.map_structure(lambda x: None, y_true)
         self.built = True
-
-    def _get_y_pred_output_names(self, y_pred):
-        flat_y_pred = tree.flatten(y_pred)
-        if all((isinstance(x, SymbolicDataModel) for x in flat_y_pred)):
-            output_names = []
-            for data_model in flat_y_pred:
-                if hasattr(data_model, "_synalinks_history"):
-                    output_names.append(data_model._synalinks_history.operation.name)
-                else:
-                    output_names.append(data_model.name)
-        else:
-            output_names = [None] * len(flat_y_pred)
-        return output_names
 
     @property
     def has_batch_rewards(self):
@@ -627,7 +643,7 @@ class CompileReward(rewards_module.Reward):
             isinstance(_reward.reward, BatchReward) for _reward in self._flat_rewards
         )
 
-    async def compute_batch(self, y_true_batch, y_pred_batch):
+    async def compute_batch(self, y_true_batch, y_pred_batch, x_batch=None):
         """Run flat rewards over a whole batch, returning per-sample totals.
 
         Each ``BatchReward`` is invoked once with the full per-sample list;
@@ -646,48 +662,63 @@ class CompileReward(rewards_module.Reward):
             self.build(sample_y_true, sample_y_pred)
 
         n = len(y_pred_batch)
+        x_batch = [None] * n if x_batch is None else x_batch
         metrics = [None] if len(self.metrics) == 0 else self.metrics
         totals = [0.0] * n
 
         def resolve_path(path, obj):
+            # A missing target (no labels) or a failed prediction is None.
             for _path in path:
+                if obj is None:
+                    return None
                 obj = obj[_path]
             return obj
 
-        for (path, reward_fn, _reward_weight, _name), metric in zip(
+        for (path, reward_fn, reward_weight, _name), metric in zip(
             self._flat_rewards, metrics
         ):
             y_t_batch = [resolve_path(path, y_t) for y_t in y_true_batch]
             y_p_batch = [resolve_path(path, y_p) for y_p in y_pred_batch]
 
+            takes_x = accepts_argument(reward_fn, "x")
             if isinstance(reward_fn, BatchReward):
-                per_sample = await reward_fn.compute_batch(y_t_batch, y_p_batch)
+                kwargs = {"x": list(x_batch)} if takes_x else {}
+                per_sample = await reward_fn.compute_batch(y_t_batch, y_p_batch, **kwargs)
             else:
                 results = await asyncio.gather(
-                    *[reward_fn(y_t, y_p) for y_t, y_p in zip(y_t_batch, y_p_batch)]
+                    *[
+                        reward_fn(y_t, y_p, **({"x": x} if takes_x else {}))
+                        for y_t, y_p, x in zip(y_t_batch, y_p_batch, x_batch)
+                    ]
                 )
                 per_sample = [float(v) if v is not None else 0.0 for v in results]
 
             if metric is not None:
-                metric.update_state(numpy.convert_to_tensor(per_sample))
+                await metric.update_state(numpy.convert_to_tensor(per_sample))
+            weight = 1.0 if reward_weight is None else float(reward_weight)
             for i, v in enumerate(per_sample):
-                totals[i] += float(v)
+                totals[i] += weight * float(v)
 
         return totals
 
-    async def __call__(self, y_true, y_pred):
+    async def __call__(self, y_true, y_pred, x=None):
         with ops.name_scope(self.name):
-            return await self.call(y_true, y_pred)
+            return await self.call(y_true, y_pred, x=x)
 
-    async def call(self, y_true, y_pred):
+    async def call(self, y_true, y_pred, x=None):
+        if y_true is None:
+            y_true = tree.map_structure(lambda _: None, y_pred)
         if not tree.is_nested(y_true) and not tree.is_nested(y_pred):
             # Fast path: single output case / no reward-tracking metric.
             if not self.built:
                 self.build(y_true, y_pred)
-            _, reward_fn, _, _ = self._flat_rewards[0]
-            reward_value = numpy.convert_to_tensor(await reward_fn(y_true, y_pred))
-            # if reward_weight is not None:
-            #     reward_value = numpy.multiply(reward_value, reward_weight)
+            _, reward_fn, reward_weight, _ = self._flat_rewards[0]
+            kwargs = {"x": x} if accepts_argument(reward_fn, "x") else {}
+            reward_value = numpy.convert_to_tensor(
+                await reward_fn(y_true, y_pred, **kwargs)
+            )
+            if reward_weight is not None:
+                reward_value = numpy.multiply(reward_value, reward_weight)
             return reward_value
 
         try:
@@ -760,7 +791,10 @@ class CompileReward(rewards_module.Reward):
         reward_values = []
 
         def resolve_path(path, object):
+            # A missing target (no labels) or a failed prediction is None.
             for _path in path:
+                if object is None:
+                    return None
                 object = object[_path]
             return object
 
@@ -769,16 +803,29 @@ class CompileReward(rewards_module.Reward):
         ):
             y_t, y_p = resolve_path(path, y_true), resolve_path(path, y_pred)
 
-            value = numpy.convert_to_tensor(await reward_fn(y_t, y_p))
+            kwargs = {"x": x} if accepts_argument(reward_fn, "x") else {}
+            value = numpy.convert_to_tensor(await reward_fn(y_t, y_p, **kwargs))
             # Record *unweighted* individual rewards.
             if metric:
-                metric.update_state(value)
+                await metric.update_state(value)
+            if reward_weight is not None:
+                value = numpy.multiply(value, reward_weight)
             reward_values.append(value)
 
         if reward_values:
             total_reward = sum(reward_values)
             return total_reward
         return None
+
+    async def close(self):
+        """Close every reward compiled in, resolved or user-passed. Idempotent."""
+        seen = set()
+        flat = [r.reward for r in getattr(self, "_flat_rewards", None) or []]
+        for reward in [*flat, *tree.flatten(self._user_reward)]:
+            reward = getattr(reward, "reward", reward)  # a weighted reward, unwrapped
+            if isinstance(reward, rewards_module.Reward) and id(reward) not in seen:
+                seen.add(id(reward))
+                await reward.close()
 
     def get_config(self):
         raise NotImplementedError

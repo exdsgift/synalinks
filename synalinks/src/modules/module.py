@@ -35,8 +35,8 @@ else:
     )
 
 
-# Per-call execution context (`call_id`, `parent_call_id`, `training`,
-# `entry_module`). Stored in a `contextvars.ContextVar` rather than the
+# Per-call execution context (`training`, `entry_module`, `cost`; the running
+# call's id is `_CURRENT_CALL_ID`'s). Stored in a `contextvars.ContextVar` rather than the
 # `threading.local` global state: an asyncio event loop runs many coroutines on
 # a single OS thread, so a thread-local context is shared (and corrupted)
 # between modules awaited concurrently, e.g. `asyncio.gather(modA(x), modB(x))`
@@ -45,6 +45,45 @@ else:
 # context while nested `await`s within a single call keep sharing it. This
 # mirrors the `op_scope` ContextVar (see `backend/common/op_scope.py`).
 _CALL_CONTEXT = contextvars.ContextVar("synalinks_call_ctx", default=None)
+
+# The id of the module call running in this task: a child's call reads its
+# parent here. Not on the shared `CallContext`: nested calls, siblings included,
+# all share that one object, so a sibling would read the call that ran before it.
+_CURRENT_CALL_ID = contextvars.ContextVar("synalinks_call_id", default=None)
+
+
+@synalinks_export(["synalinks.current_call_id", "synalinks.modules.current_call_id"])
+def current_call_id():
+    """The id of the module call running in this task, or `None` outside any call.
+
+    It is the `call_id` hooks receive in `on_call_begin` and `on_call_end`,
+    so code running inside a call can find what a hook keeps for it (the
+    `Monitor`'s span: `synalinks.hooks.call_span`).
+    """
+    return _CURRENT_CALL_ID.get()
+
+
+# The modules a `close` reached, so one held twice (or a cycle) is closed once.
+_CLOSING = contextvars.ContextVar("synalinks_closing", default=None)
+
+
+async def release_resource(resource):
+    """Release a sandbox, a knowledge base, anything with `aclose` or `close`.
+
+    Never raises.
+
+    Teardown runs in `finally` blocks and after errors: a resource that fails
+    to close is warned about, not allowed to replace the error being handled.
+    """
+    try:
+        closer = getattr(resource, "aclose", None) or getattr(resource, "close", None)
+        if closer is None:
+            return
+        result = closer()
+        if inspect.isawaitable(result):
+            await result
+    except Exception as e:  # noqa: BLE001
+        warnings.warn(f"Could not close {resource!r}: {e}")
 
 
 @synalinks_export(["synalinks.Module", "synalinks.modules.Module"])
@@ -97,7 +136,7 @@ class Module(BackendModule, Operation, SynalinksSaveable):
     """
 
     def __new__(cls, *args, **kwargs):
-        obj = super().__new__(cls)  # , *args, **kwargs)
+        obj = super().__new__(cls, *args, **kwargs)
 
         # Wrap the user-provided `build` method in the `build_wrapper`
         # to add name scope support and serialization support.
@@ -328,9 +367,6 @@ class Module(BackendModule, Operation, SynalinksSaveable):
                 run_maybe_nested(self.build(**symbolic_inputs))
             self.built = True
 
-    def _obj_type(self):
-        return "Module"
-
     @property
     def metrics(self):
         """List of all metrics."""
@@ -545,84 +581,89 @@ class Module(BackendModule, Operation, SynalinksSaveable):
 
         call_context, call_ctx_token = self._enter_call_context()
 
-        parent_call_id = call_context.call_id if call_context.call_id else None
+        parent_call_id = _CURRENT_CALL_ID.get()
+        call_id_token = _CURRENT_CALL_ID.set(call_id)
 
         call_context.call_id = call_id
 
-        if self._hooks:
-            self._hooks.on_call_begin(
-                call_id=call_id,
-                parent_call_id=parent_call_id,
-                inputs=args,
-                kwargs=kwargs,
-            )
-
-        #####################################
-        # 0. Convert tuple inputs to list for convenience
-        if isinstance(args, tuple):
-            args = list(args)
-
-        #####################################
-        # 1. Convert any DataModel positional arguments to JsonDataModel
-        # This operation is performed to make the computation backend independent
-        # and the making the data models dynamically modifiable
-
-        # Used to avoid expensive `tree` operations in the most common case.
-        if len(args) == 1 and backend.is_data_model(args[0]):
-            args[0] = args[0].to_json_data_model(name="inputs_" + self.name)
-        else:
-            args = self._maybe_convert_inputs(args)
-
-        ##########################################################
-        # 2. Enforce that only JsonDataModels or SymbolicDataModel
-        # can be passed positionally.
-        if not self._allow_non_json_data_model_positional_args:
-            for arg in tree.flatten(args):
-                if not is_json_data_model_or_symbolic_data_model(arg) and arg is not None:
-                    raise ValueError(
-                        "Only input JsonDataModel, DataModel or SymbolicDataModel"
-                        " may be passed as positional arguments. The following argument "
-                        f"value should be passed as a keyword argument: {arg} "
-                        f"(of type {type(arg)})"
-                    )
-
-        # Caches info about `call()` signature, args, kwargs.
-        call_spec = CallSpec(self._call_signature, args, kwargs)
-
-        ############################################
-        # 3. Check input spec for 1st positional arg.
-        # TODO: consider extending this to all args and kwargs.
-        self._assert_input_compatibility(call_spec.first_arg)
-
-        ################
-        # 4. Call build
-        with self._open_name_scope():
-            await self._maybe_build(call_spec)
-
-        ##########################
-        # 5. Infer training value
-        # Training phase for `Module.call` is set via (in order of priority):
-        # (1) The `training` argument passed to this `Module.call`, if not None
-        # (2) The training argument of an outer `Module.call`.
-        # (4) Any non-None default value for `training` in the call signature
-        # (5) False (treating the module as if it's in inference)
-
-        # This is the value explicitly passed by the user
-        training = call_spec.user_arguments_dict.get("training", None)
-        if training is None:
-            # Wasn't passed explicitly: use context value
-            training = call_context.training
-            if training is None:
-                # Get signature default value
-                training = call_spec.arguments_dict.get("training", None)
-        call_context.training = training
-        if self._call_has_training_arg and training is not None:
-            # Only populate arg if it has a concrete value
-            kwargs["training"] = training
-
-        ####################
-        # 6. Call the module.
         try:
+            if self._hooks:
+                self._hooks.on_call_begin(
+                    call_id=call_id,
+                    parent_call_id=parent_call_id,
+                    inputs=args,
+                    kwargs=kwargs,
+                )
+
+            #####################################
+            # 0. Convert tuple inputs to list for convenience
+            if isinstance(args, tuple):
+                args = list(args)
+
+            #####################################
+            # 1. Convert any DataModel positional arguments to JsonDataModel
+            # This operation is performed to make the computation backend independent
+            # and the making the data models dynamically modifiable
+
+            # Used to avoid expensive `tree` operations in the most common case.
+            if len(args) == 1 and backend.is_data_model(args[0]):
+                args[0] = args[0].to_json_data_model(name="inputs_" + self.name)
+            else:
+                args = self._maybe_convert_inputs(args)
+
+            ##########################################################
+            # 2. Enforce that only JsonDataModels or SymbolicDataModel
+            # can be passed positionally.
+            if not self._allow_non_json_data_model_positional_args:
+                for arg in tree.flatten(args):
+                    if (
+                        not is_json_data_model_or_symbolic_data_model(arg)
+                        and arg is not None
+                    ):
+                        raise ValueError(
+                            "Only input JsonDataModel, DataModel or SymbolicDataModel"
+                            " may be passed as positional arguments."
+                            " The following argument "
+                            f"value should be passed as a keyword argument: {arg} "
+                            f"(of type {type(arg)})"
+                        )
+
+            # Caches info about `call()` signature, args, kwargs.
+            call_spec = CallSpec(self._call_signature, args, kwargs)
+
+            ############################################
+            # 3. Check input spec for 1st positional arg.
+            # TODO: consider extending this to all args and kwargs.
+            self._assert_input_compatibility(call_spec.first_arg)
+
+            ################
+            # 4. Call build
+            with self._open_name_scope():
+                await self._maybe_build(call_spec)
+
+            ##########################
+            # 5. Infer training value
+            # Training phase for `Module.call` is set via (in order of priority):
+            # (1) The `training` argument passed to this `Module.call`, if not None
+            # (2) The training argument of an outer `Module.call`.
+            # (4) Any non-None default value for `training` in the call signature
+            # (5) False (treating the module as if it's in inference)
+
+            # This is the value explicitly passed by the user
+            training = call_spec.user_arguments_dict.get("training", None)
+            if training is None:
+                # Wasn't passed explicitly: use context value
+                training = call_context.training
+                if training is None:
+                    # Get signature default value
+                    training = call_spec.arguments_dict.get("training", None)
+            call_context.training = training
+            if self._call_has_training_arg and training is not None:
+                # Only populate arg if it has a concrete value
+                kwargs["training"] = training
+
+            ####################
+            # 6. Call the module.
             with self._open_name_scope():
                 outputs = await super().__call__(*args, **kwargs)
 
@@ -632,10 +673,13 @@ class Module(BackendModule, Operation, SynalinksSaveable):
             if self._hooks:
                 self._hooks.on_call_end(
                     call_id=call_id,
+                    parent_call_id=parent_call_id,
                     exception=str(e),
                 )
             raise e
         finally:
+            _CURRENT_CALL_ID.reset(call_id_token)
+            call_context.call_id = parent_call_id
             # Destroy call context if we created it
             self._maybe_reset_call_context(call_ctx_token)
         if self._hooks:
@@ -774,6 +818,84 @@ class Module(BackendModule, Operation, SynalinksSaveable):
                     + elapsed_s,
                 )
         _CALL_CONTEXT.reset(token)
+
+    async def close(self):
+        """Release what this module and its submodules opened. Idempotent.
+
+        A module holds resources only where it created them: a sandbox an
+        agent built for itself, a knowledge base built from a URI or a config
+        rather than handed in as an instance. Those are released here; a
+        sandbox or knowledge base the caller passed in is the caller's, and
+        stays open. Submodules and tracked metrics are closed too, so closing
+        a `Program` releases everything in it.
+
+        Await it when done with a module, rather than waiting for the garbage
+        collector: a sandbox is a mount and a host directory, a knowledge base
+        a database connection. The module must not be used afterwards.
+
+        Subclasses that hold other resources override it and
+        `await super().close()`.
+
+        ```python
+        program = synalinks.Program(inputs=inputs, outputs=outputs)
+        try:
+            await program(x)
+        finally:
+            await program.close()
+        ```
+        """
+        token = None
+        closing = _CLOSING.get()
+        if closing is None:
+            closing = set()
+            token = _CLOSING.set(closing)
+        try:
+            if id(self) in closing:
+                return
+            closing.add(id(self))
+            for child in self._children_to_close():
+                await child.close()
+            owned = self.__dict__.get("_owned_resources") or []
+            while owned:
+                await release_resource(owned.pop())
+        finally:
+            if token is not None:
+                _CLOSING.reset(token)
+
+    def _children_to_close(self):
+        """Submodules and metrics, tracked or held as plain attributes.
+
+        A module built where tracking is off (inside `compile`, a metric's
+        clone and the judge it wraps) holds its submodules untracked: they
+        are found among its attributes, alone or in a list, tuple or dict.
+        """
+        children = {}
+        for child in [*self._modules, *self._metrics]:
+            children.setdefault(id(child), child)
+        for name, value in vars(self).items():
+            if name.startswith("_tracker"):
+                continue
+            if isinstance(value, dict):
+                values = value.values()
+            elif isinstance(value, (list, tuple)):
+                values = value
+            else:
+                values = (value,)
+            for item in values:
+                if isinstance(item, (Module, Metric)) and item is not self:
+                    children.setdefault(id(item), item)
+        return list(children.values())
+
+    def _own(self, resource, given=None):
+        """Mark `resource` as one this module created, for `close` to release; returns it.
+
+        `given` is what the caller passed: when `resource` is that very
+        object, the caller created it and keeps it, so it is not owned.
+        """
+        if resource is not None and resource is not given:
+            # Not tracked: a resource is not a variable, module or metric.
+            self.__dict__.setdefault("_owned_resources", []).append(resource)
+        return resource
 
     def _flatten_modules(self, include_self=True, recursive=True):
         modules = []

@@ -12,6 +12,7 @@ from synalinks.src.backend import Field
 from synalinks.src.backend import JsonDataModel
 from synalinks.src.backend import SymbolicDataModel
 from synalinks.src.knowledge_bases import get as _get_kb
+from synalinks.src.knowledge_bases.adapters_utils import format_schema_columns
 from synalinks.src.modules.core.generator import Generator
 from synalinks.src.modules.language_models import get as _get_lm
 from synalinks.src.modules.module import Module
@@ -52,73 +53,12 @@ Constraints:
 """.strip()
 
 
-def _format_node_schema(schema: Dict[str, Any]) -> str:
-    """Render a single entity (node) schema as a text block."""
-    label = schema.get("title", "Unknown")
-    properties = schema.get("properties", {})
-    lines = [f"({label})"]
-    for col_name, col_info in properties.items():
-        if col_name == "label":
-            # The `label` const is already encoded in the heading.
-            continue
-        col_type = col_info.get("type", col_info.get("const", "unknown"))
-        col_desc = col_info.get("description", "")
-        lines.append(f"  - {col_name} ({col_type}): {col_desc}")
-    return "\n".join(lines)
-
-
 def _ref_target(prop: Dict[str, Any]) -> Optional[str]:
     """Return the trailing component of a ``$ref`` if present."""
     ref = prop.get("$ref")
     if not ref:
         return None
     return ref.rsplit("/", 1)[-1]
-
-
-def _format_relation_schema(schema: Dict[str, Any]) -> str:
-    """Render a single relation (edge) schema as a text block.
-
-    Uses Cypher ASCII-art ``(:Subj)-[:LABEL]->(:Obj)`` for the heading
-    so the LM sees the relation in exactly the shape it must produce in
-    the query.
-    """
-    label = schema.get("title", "Unknown")
-    properties = schema.get("properties", {})
-    subj_label = _ref_target(properties.get("subj", {})) or "?"
-    obj_label = _ref_target(properties.get("obj", {})) or "?"
-
-    lines = [f"(:{subj_label})-[:{label}]->(:{obj_label})"]
-    for col_name, col_info in properties.items():
-        if col_name in ("label", "subj", "obj"):
-            continue
-        col_type = col_info.get("type", col_info.get("const", "unknown"))
-        col_desc = col_info.get("description", "")
-        lines.append(f"  - {col_name} ({col_type}): {col_desc}")
-    return "\n".join(lines)
-
-
-def _format_graph_schema(knowledge_base) -> str:
-    """Render the graph schema (entities + relations) as one text block.
-
-    Mirrors the SQL-side ``_format_schema`` shape: a section per
-    construct, separated by blank lines. Returns a plain string so it
-    can be embedded as a single field on a ``GraphSchema`` data model.
-    """
-    sections: List[str] = []
-
-    entities = knowledge_base.get_symbolic_entities()
-    if entities:
-        sections.append("# Entities")
-        for entity in entities:
-            sections.append(_format_node_schema(entity.get_schema()))
-
-    relations = knowledge_base.get_symbolic_relations()
-    if relations:
-        sections.append("# Relations")
-        for relation in relations:
-            sections.append(_format_relation_schema(relation.get_schema()))
-
-    return "\n\n".join(sections)
 
 
 class GraphSchema(DataModel):
@@ -180,15 +120,19 @@ class Text2Cypher(Module):
     ```python
     import synalinks
     import asyncio
+    from typing import Literal
 
     class Person(synalinks.Entity):
+        label: Literal["Person"]
         name: str = synalinks.Field(description="Person name")
 
     class City(synalinks.Entity):
+        label: Literal["City"]
         name: str = synalinks.Field(description="City name")
         country: str = synalinks.Field(description="Country")
 
     class LivesIn(synalinks.Relation):
+        label: Literal["LivesIn"]
         subj: Person
         obj: City
 
@@ -197,7 +141,7 @@ class Text2Cypher(Module):
 
     async def main():
         kb = synalinks.KnowledgeBase(
-            uri="ladybug://my_graph.db",
+            graph_uri="ladybug://my_graph.lb",
             entity_models=[Person, City],
             relation_models=[LivesIn],
         )
@@ -238,8 +182,8 @@ class Text2Cypher(Module):
         instructions (str): Override the default system instructions.
         seed_instructions (list): Optional seed instructions for
             prompt optimization.
-        temperature (float): LM sampling temperature. Defaults to None (the model's own default applies).
-            for deterministic Cypher generation.
+        temperature (float): LM sampling temperature, set low for deterministic
+            Cypher generation. Defaults to None (the model's own default applies).
         max_tokens (int): Optional. Default None (model's own default). Caps the
             generation length.
         top_p (float): Optional. Default None (model's own default). Nucleus
@@ -289,7 +233,7 @@ class Text2Cypher(Module):
             trainable=trainable,
         )
 
-        self.knowledge_base = _get_kb(knowledge_base)
+        self.knowledge_base = self._own(_get_kb(knowledge_base), given=knowledge_base)
         self.language_model = _get_lm(language_model)
 
         if output_format not in ("json", "csv"):
@@ -348,8 +292,40 @@ class Text2Cypher(Module):
         labels, renamed properties) are picked up immediately without
         having to rebuild the module.
         """
+        sections: List[str] = []
+
+        entities = self.knowledge_base.get_symbolic_entities()
+        if entities:
+            sections.append("# Entities")
+            for entity in entities:
+                schema = entity.get_schema()
+                label = schema.get("title", "Unknown")
+                properties = schema.get("properties", {})
+                # The `label` const is already encoded in the heading.
+                lines = [
+                    f"({label})",
+                    *format_schema_columns(properties, skip=("label",)),
+                ]
+                sections.append("\n".join(lines))
+
+        relations = self.knowledge_base.get_symbolic_relations()
+        if relations:
+            sections.append("# Relations")
+            for relation in relations:
+                schema = relation.get_schema()
+                label = schema.get("title", "Unknown")
+                properties = schema.get("properties", {})
+                subj_label = _ref_target(properties.get("subj", {})) or "?"
+                obj_label = _ref_target(properties.get("obj", {})) or "?"
+                # The heading is the `(:Subj)-[:LABEL]->(:Obj)` shape the query uses.
+                lines = [
+                    f"(:{subj_label})-[:{label}]->(:{obj_label})",
+                    *format_schema_columns(properties, skip=("label", "subj", "obj")),
+                ]
+                sections.append("\n".join(lines))
+
         return JsonDataModel(
-            json={"graph_schema": _format_graph_schema(self.knowledge_base)},
+            json={"graph_schema": "\n\n".join(sections)},
             schema=GraphSchema.get_schema(),
             name="graph_schema_" + self.name,
         )
