@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import report
 
 from synalinks.src import testing
@@ -69,6 +70,26 @@ class ReportTest(testing.TestCase):
         text = self._report(rlm_b0=[0.6] * 3, rlm_b25=[0.7] * 3, random_b25=[0.5] * 3)
 
         self.assertIn("**Met.**", text)
+
+    def test_a_gap_of_exactly_the_margin_is_met_for_float32_accuracies(self):
+        # `evaluate` returns the accuracy cast to float32, like 0.5130000114440918.
+        def seeds(accuracy):
+            return [{"test_accuracy": float(np.float32(accuracy))}] * 3
+
+        not_met = [
+            k
+            for k in range(400, 900)
+            if "**Met.**"
+            not in report.verdict(
+                {
+                    "rlm_b0": seeds((k - 100) / 1000),
+                    "rlm_b25": seeds(k / 1000),
+                    "random_b25": seeds(0.0),
+                }
+            )
+        ]
+
+        self.assertEqual(not_met, [])
 
     def test_the_verdict_is_not_decidable_without_three_seeds_of_each_condition(self):
         runs = {**CRITERION_RUNS, "rlm_b25": [0.8, 0.8]}

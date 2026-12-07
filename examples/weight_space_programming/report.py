@@ -97,8 +97,9 @@ def verdict(runs):
     if short:
         return f"**Not decidable**: every condition needs {SEEDS} seeds, but {'; '.join(short)}."
     lm, zero, random = (mean(r["test_accuracy"] for r in runs[key]) for key in needed)
-    # Test accuracies are multiples of 0.001: rounding keeps a gap of exactly 0.10 met.
-    met = round(lm - zero, 9) >= MARGIN and round(lm - random, 9) > 0
+    # `evaluate` returns the accuracy in float32 (error about 1e-8), so a gap of exactly
+    # 0.10 is only within 1e-6 of it; two true gaps differ by at least 1e-3 / 3.
+    met = round(lm - zero, 6) >= MARGIN and round(lm - random, 6) > 0
     outcome = (
         "**Met.**"
         if met
