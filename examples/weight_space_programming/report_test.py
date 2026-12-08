@@ -12,6 +12,12 @@ CRITERION_RUNS = dict(
 )
 
 
+# The three conditions of the growth criterion, on the 1-hidden-unit start.
+GROWTH_RUNS = dict(
+    rlm_h1_b25=[0.8, 0.8, 0.8], random_h1_b25=[0.55] * 3, backprop_h1=[0.63] * 3
+)
+
+
 def tool_call(code, name="run_python_code"):
     arguments = json.dumps({"code": code})
     return {
@@ -26,8 +32,12 @@ def assistant(*calls):
 
 
 class ReportTest(testing.TestCase):
-    def _results(self, **accuracies):
-        """A results folder with one file per seed, like `rlm_b25=[0.8, 0.7, 0.9]`."""
+    def _results(self, parameters=(22, 22, 22), **accuracies):
+        """A results folder with one file per seed, like `rlm_b25=[0.8, 0.7, 0.9]`.
+
+        A run on the 1-hidden-unit start (`_h1_` in its key) also records its size: the
+        start has 7 parameters, and `parameters` gives those of each seed's kept network.
+        """
         results = Path(self.get_temp_dir())
         for key, values in accuracies.items():
             for seed, accuracy in enumerate(values):
@@ -35,12 +45,19 @@ class ReportTest(testing.TestCase):
                 if key.startswith("rlm"):
                     budget = int(key.rsplit("_b", 1)[1])
                     run |= {"budget": budget, "cost": 0.0123, "total_tokens": 12345}
+                if "_h1" in key:
+                    widths = {7: [1, 2], 22: [4, 2]}[parameters[seed]]
+                    run |= {
+                        "start_parameters": 7,
+                        "parameters": parameters[seed],
+                        "layer_widths": widths,
+                    }
                 (results / f"{key}_s{seed}.json").write_text(json.dumps(run))
         return results
 
-    def _report(self, results=None, **accuracies):
+    def _report(self, results=None, parameters=(22, 22, 22), **accuracies):
         """The text of the `summary.md` written for the results."""
-        results = results or self._results(**accuracies)
+        results = results or self._results(parameters, **accuracies)
         report.main(results)
         return (results / "summary.md").read_text()
 
@@ -51,6 +68,82 @@ class ReportTest(testing.TestCase):
         self.assertIn("**Met.**", text)
         self.assertIn("Budget 25 minus budget 0: +0.300", text)
         self.assertIn("Budget 25 minus random search 25: +0.200", text)
+
+    def test_budget_50_is_reported_but_the_verdict_stays_on_the_registered_conditions(
+        self,
+    ):
+        # A budget 50 far above budget 25 would move the verdict if it counted.
+        text = self._report(rlm_b50=[0.95] * 3, random_b50=[0.9] * 3, **CRITERION_RUNS)
+
+        self.assertIn("| LM, budget 50 | 3 | 0.950 ± 0.000 |", text)
+        self.assertIn("| Random search, budget 50 | 3 | 0.900 ± 0.000 |", text)
+        self.assertIn("| LM, budget 50 | s2 | 0.0123 | 12,345 | 30 |", text)
+        self.assertIn("**Met.**", text)
+        self.assertIn("Budget 25 minus budget 0: +0.300", text)
+        self.assertIn("Budget 25 minus random search 25: +0.200", text)
+
+    def test_the_growth_verdict_is_met_when_the_agent_grows_and_clears_backprop(self):
+        text = self._report(**CRITERION_RUNS, **GROWTH_RUNS)
+        growth = text.split("## Growth verdict")[1]
+
+        self.assertIn("**Met.**", growth)
+        self.assertIn("Budget 25 minus backprop: +0.170", growth)
+        self.assertIn("Budget 25 minus random search 25: +0.250", growth)
+        self.assertIn("Grew in 3 of 3 seeds", growth)
+        self.assertIn("Budget 25 minus budget 0: +0.300", text.split("## Growth")[0])
+
+    def test_the_growth_verdict_is_met_when_the_agent_grows_in_exactly_two_seeds(self):
+        text = self._report(parameters=(22, 22, 7), **CRITERION_RUNS, **GROWTH_RUNS)
+        growth = text.split("## Growth verdict")[1]
+
+        self.assertIn("**Met.**", growth)
+        self.assertIn("Grew in 2 of 3 seeds (needs ≥ 2)", growth)
+
+    def test_the_growth_verdict_is_not_met_unless_all_three_clauses_hold(self):
+        cases = {
+            "grew in one seed only": dict(parameters=(22, 7, 7)),
+            "gap to backprop below the margin": dict(rlm_h1_b25=[0.72] * 3),
+            "random search ahead": dict(random_h1_b25=[0.85] * 3),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                text = self._report(**{**CRITERION_RUNS, **GROWTH_RUNS, **change})
+                growth = text.split("## Growth verdict")[1]
+
+                self.assertIn("**Not met**", growth)
+                self.assertNotIn("**Met.**", growth)
+
+    def test_the_growth_verdict_needs_three_seeds_of_each_growth_condition(self):
+        runs = {**GROWTH_RUNS, "backprop_h1": [0.63]}
+
+        growth = self._report(**runs).split("## Growth verdict")[1]
+
+        self.assertIn("**Not decidable**", growth)
+        self.assertIn("Backprop, 1 hidden unit has 1", growth)
+
+    def test_the_size_of_the_kept_networks_is_listed_for_the_growth_runs_only(self):
+        text = self._report(parameters=(22, 7, 22), **CRITERION_RUNS, **GROWTH_RUNS)
+
+        self.assertIn("| LM, 1 hidden unit, budget 25 | s0 | 4, 2 | 7 → 22 |", text)
+        self.assertIn("| LM, 1 hidden unit, budget 25 | s1 | 1, 2 | 7 → 7 |", text)
+        self.assertNotIn("| LM, budget 25 | s0 | 4, 2 |", text)
+
+    def test_backprop_at_other_widths_is_listed_and_gives_no_growth_verdict(self):
+        widths = dict(
+            backprop_h2=[0.75] * 3, backprop_h3=[0.96] * 3, backprop_h4=[0.96] * 3
+        )
+
+        text = self._report(**widths, **CRITERION_RUNS)
+
+        self.assertIn("| Backprop, 2 hidden units | 3 | 0.750 ± 0.000 |", text)
+        self.assertIn("| Backprop, 3 hidden units | 3 | 0.960 ± 0.000 |", text)
+        self.assertIn("| Backprop, 4 hidden units | 3 | 0.960 ± 0.000 |", text)
+        self.assertNotIn("Growth", text)
+
+    def test_growth_is_left_out_of_a_report_without_growth_runs(self):
+        text = self._report(**CRITERION_RUNS)
+
+        self.assertNotIn("Growth", text)
 
     def test_the_verdict_is_not_met_unless_both_gaps_hold(self):
         cases = {

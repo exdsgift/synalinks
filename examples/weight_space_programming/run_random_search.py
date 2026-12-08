@@ -1,9 +1,10 @@
 """The random-search baseline: Gaussian perturbations of the parent's weights.
 
-    python run_random_search.py --budget {10,25} --seed N
+    python run_random_search.py --budget {10,25,50} --seed N [--hidden UNITS]
 
 It needs no language model and no API key. The result goes to
-`results/random_b<budget>_s<seed>.json`.
+`results/random_b<budget>_s<seed>.json`, or `random_h<units>_b...` for a start other
+than the default 8 hidden units.
 """
 
 import argparse
@@ -13,7 +14,7 @@ import time
 from pathlib import Path
 
 import numpy as np
-from task import run
+import task
 
 import synalinks
 from synalinks.src.optimizers.weight_space_programmer import COUNTERS
@@ -44,27 +45,37 @@ class RandomSearch(synalinks.WeightSpaceProgrammer):
         return (np.asarray(values) + self.rng.normal(0, STD, len(values))).tolist()
 
 
-async def main(budget, seed):
+async def main(budget, seed, hidden=task.HIDDEN):
     optimizer = RandomSearch(seed=seed, max_evaluations=budget)
     started = time.perf_counter()
-    accuracy = await run(optimizer, seed)
+    accuracy, size = await task.run(optimizer, seed, hidden)
     result = {
         "budget": budget,
         "seed": seed,
         "test_accuracy": accuracy,
+        **size,
         **{name: getattr(optimizer, name) for name in COUNTERS},
         "evaluate_seconds": optimizer.evaluate_seconds,
         "wall_seconds": time.perf_counter() - started,
     }
-    path = Path(__file__).parent / "results" / f"random_b{budget}_s{seed}.json"
+    path = (
+        Path(__file__).parent
+        / "results"
+        / f"random{task.variant(hidden)}_b{budget}_s{seed}.json"
+    )
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(result, indent=2))
     print(f"test accuracy {accuracy:.3f} -> {path}")
 
 
-if __name__ == "__main__":
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--budget", type=int, choices=[10, 25], required=True)
+    parser.add_argument("--budget", type=int, choices=[10, 25, 50], required=True)
     parser.add_argument("--seed", type=int, required=True)
-    args = parser.parse_args()
-    asyncio.run(main(args.budget, args.seed))
+    parser.add_argument("--hidden", type=int, default=task.HIDDEN, help="start units")
+    return parser.parse_args(argv)
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    asyncio.run(main(args.budget, args.seed, args.hidden))

@@ -3,9 +3,12 @@
     python report.py
 
 `summary.md` holds the test accuracy per condition, the cost per LM run, the verdict on
-the success criterion and the code snippets of the trajectories flagged for manual
+the registered success criterion, the size of the networks the LM runs kept, the verdict
+on the growth criterion and the code snippets of the trajectories flagged for manual
 review. `accuracy.png` and `cost.png` are written next to it. A condition without a
-result file is left out; the verdict needs LM budgets 0 and 25 and random search 25.
+result file is left out; the registered verdict needs LM budgets 0 and 25 and random
+search 25, and the growth verdict needs the LM at budget 25, random search 25 and
+backprop on the 1-hidden-unit start.
 """
 
 import json
@@ -24,16 +27,32 @@ CONDITIONS = {
     "rlm_b0": "LM, budget 0",
     "rlm_b10": "LM, budget 10",
     "rlm_b25": "LM, budget 25",
+    "rlm_b50": "LM, budget 50",  # declared extra: the criterion ignores it
     "random_b10": "Random search, budget 10",
     "random_b25": "Random search, budget 25",
+    "random_b50": "Random search, budget 50",
     "backprop": "Backprop",
+    # The start is too small to solve the task: the agent has to grow the network.
+    "rlm_h1_b25": "LM, 1 hidden unit, budget 25",
+    "random_h1_b25": "Random search, 1 hidden unit, budget 25",
+    "backprop_h1": "Backprop, 1 hidden unit",
+    # The capacity of the start: backprop at the widths between it and the default.
+    "backprop_h2": "Backprop, 2 hidden units",
+    "backprop_h3": "Backprop, 3 hidden units",
+    "backprop_h4": "Backprop, 4 hidden units",
 }
 COLORS = {"rlm": "#257de0", "random": "#f47230", "backprop": "#00b894"}  # by family
 SEEDS = 3  # per condition of the criterion
 MARGIN = 0.10  # accuracy points that budget 25 must gain over budget 0
 CRITERION = (
-    f"mean test accuracy of budget 25 ≥ budget 0 + {MARGIN:.2f} and > random search 25, "
-    f"{SEEDS} seeds each"
+    f"mean test accuracy of budget 25 ≥ budget 0 + {MARGIN:.2f} and "
+    f"> random search 25, {SEEDS} seeds each"
+)
+GREW = 2  # seeds of the growth criterion whose kept network has more parameters
+GROWTH_CRITERION = (
+    f"on the 1-hidden-unit start, the kept network of budget 25 has more parameters than "
+    f"the start in at least {GREW} of {SEEDS} seeds, and its mean test accuracy is "
+    f"≥ the mean of backprop + {MARGIN:.2f} and > random search 25, {SEEDS} seeds each"
 )
 FLAGGED = ("grad", "lstsq", "optimize", "fit(", "epoch")  # in a snippet, any case
 
@@ -86,30 +105,84 @@ def cost_table(runs):
     return table(header, rows) if rows else "No LM run."
 
 
-def verdict(runs):
-    """The text of the verdict on the success criterion."""
-    needed = ("rlm_b25", "rlm_b0", "random_b25")
+def undecided(runs, needed):
+    """The verdict of a criterion whose `needed` conditions lack seeds, else `None`."""
     short = [
         f"{CONDITIONS[key]} has {len(runs.get(key, []))}"
         for key in needed
         if len(runs.get(key, [])) != SEEDS
     ]
     if short:
-        return f"**Not decidable**: every condition needs {SEEDS} seeds, but {'; '.join(short)}."
+        return (
+            f"**Not decidable**: every condition needs {SEEDS} seeds, "
+            f"but {'; '.join(short)}."
+        )
+
+
+def outcome(met):
+    if met:
+        return "**Met.**"
+    return "**Not met**: negative or inconclusive, read the per-seed results."
+
+
+def verdict(runs):
+    """The text of the verdict on the success criterion."""
+    needed = ("rlm_b25", "rlm_b0", "random_b25")
+    if (text := undecided(runs, needed)) is not None:
+        return text
     lm, zero, random = (mean(r["test_accuracy"] for r in runs[key]) for key in needed)
     # `evaluate` returns the accuracy in float32 (error about 1e-8), so a gap of exactly
     # 0.10 is only within 1e-6 of it; two true gaps differ by at least 1e-3 / 3.
     met = round(lm - zero, 6) >= MARGIN and round(lm - random, 6) > 0
-    outcome = (
-        "**Met.**"
-        if met
-        else "**Not met**: negative or inconclusive, read the per-seed results."
-    )
     return (
-        f"{outcome}\n\n"
+        f"{outcome(met)}\n\n"
         f"- Budget 25 minus budget 0: {lm - zero:+.3f} (needs ≥ +{MARGIN:.2f})\n"
         f"- Budget 25 minus random search 25: {lm - random:+.3f} (needs > 0)"
     )
+
+
+def size_table(runs):
+    """The layer widths and parameters, start and kept, of each run that records them."""
+    rows = [
+        [
+            CONDITIONS[key],
+            f"s{r['seed']}",
+            ", ".join(map(str, r["layer_widths"])),
+            f"{r['start_parameters']} → {r['parameters']}",
+        ]
+        for key, group in runs.items()
+        for r in group
+        if "parameters" in r
+    ]
+    header = ["Condition", "Seed", "Layer widths", "Parameters (start → kept)"]
+    return table(header, rows) if rows else None
+
+
+def growth_verdict(runs):
+    """The text of the verdict on the growth criterion."""
+    needed = ("rlm_h1_b25", "random_h1_b25", "backprop_h1")
+    if (text := undecided(runs, needed)) is not None:
+        return text
+    lm, random, backprop = (mean(r["test_accuracy"] for r in runs[key]) for key in needed)
+    grew = sum(r["parameters"] > r["start_parameters"] for r in runs["rlm_h1_b25"])
+    met = grew >= GREW and round(lm - backprop, 6) >= MARGIN and round(lm - random, 6) > 0
+    return (
+        f"{outcome(met)}\n\n"
+        f"- Grew in {grew} of {SEEDS} seeds (needs ≥ {GREW})\n"
+        f"- Budget 25 minus backprop: {lm - backprop:+.3f} (needs ≥ +{MARGIN:.2f})\n"
+        f"- Budget 25 minus random search 25: {lm - random:+.3f} (needs > 0)"
+    )
+
+
+def growth_sections(runs):
+    """The sections of the growth runs, or nothing when there are none."""
+    sections = []
+    if (sizes := size_table(runs)) is not None:
+        sections.append(f"## Network size\n\n{sizes}")
+    if any("_h1" in key for key in runs):
+        criterion = f"Criterion: {GROWTH_CRITERION}."
+        sections.append(f"## Growth verdict\n\n{criterion}\n\n{growth_verdict(runs)}")
+    return "".join(f"{section}\n\n" for section in sections)
 
 
 def snippets(trajectory):
@@ -165,7 +238,7 @@ Criterion: {CRITERION}.
 
 {verdict(runs)}
 
-## Snippets flagged for manual review
+{growth_sections(runs)}## Snippets flagged for manual review
 
 Snippets that contain {flagged}, in any case.
 
@@ -173,8 +246,9 @@ Snippets that contain {flagged}, in any case.
 """
 
 
-def new_axes(title, ylabel):
-    fig, ax = plt.subplots(figsize=(10, 4.5))
+def new_axes(title, ylabel, width):
+    """Axes `width` inches wide, so that the tick labels of many bars do not overlap."""
+    fig, ax = plt.subplots(figsize=(max(10, width), 4.5))
     ax.set(title=title, ylabel=ylabel)
     ax.grid(axis="y", color="#e5e5e5")
     ax.set_axisbelow(True)
@@ -189,25 +263,40 @@ def save(fig, path):
 
 def plot_accuracy(runs, path):
     """The mean of each condition as a bar, and each seed as a point."""
-    fig, ax = new_axes("Test accuracy by condition", "Test accuracy")
+    fig, ax = new_axes("Test accuracy by condition", "Test accuracy", 1.5 * len(runs))
     for x, (key, group) in enumerate(runs.items()):
         color = COLORS[key.split("_")[0]]
         values = [r["test_accuracy"] for r in group]
         ax.bar(x, mean(values), width=0.5, color=color, alpha=0.35)
         spread = [x + 0.12 * (i - (len(values) - 1) / 2) for i in range(len(values))]
         ax.scatter(spread, values, s=60, color=color, edgecolor="white", zorder=3)
-    ax.set_xticks(range(len(runs)), [CONDITIONS[key].replace(", ", "\n") for key in runs])
+    ax.set_xticks(
+        range(len(runs)),
+        [
+            CONDITIONS[key].replace(", ", "\n").replace("search", "\nsearch")
+            for key in runs
+        ],
+    )
     ax.set_ylim(0, 1)
     save(fig, path)
 
 
 def plot_cost(runs, path):
-    fig, ax = new_axes("Cost per LM run", "Cost (USD)")
-    lm_runs = [r for key, group in runs.items() if key.startswith("rlm") for r in group]
+    lm_runs = [
+        (key.split("_", 1)[1], r)
+        for key, group in runs.items()
+        if key.startswith("rlm")
+        for r in group
+    ]
+    fig, ax = new_axes("Cost per LM run", "Cost (USD)", 0.8 * len(lm_runs))
     ax.bar(
-        range(len(lm_runs)), [r["cost"] for r in lm_runs], width=0.5, color=COLORS["rlm"]
+        range(len(lm_runs)),
+        [r["cost"] for _, r in lm_runs],
+        width=0.5,
+        color=COLORS["rlm"],
     )
-    ax.set_xticks(range(len(lm_runs)), [f"b{r['budget']} s{r['seed']}" for r in lm_runs])
+    labels = [f"{tag} s{r['seed']}" for tag, r in lm_runs]
+    ax.set_xticks(range(len(lm_runs)), labels, rotation=45, ha="right")
     ax.set_ylim(bottom=0)
     save(fig, path)
 

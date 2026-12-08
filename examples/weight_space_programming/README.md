@@ -2,9 +2,10 @@
 
 A language model agent writes the weights of a small neural network by hand, and may
 score its candidates a limited number of times. This experiment measures whether those
-evaluations help. Each LM run gets a budget of 0, 10 or 25 evaluations. It is compared
-with a random search that gets the same number of evaluations and with ordinary
-backpropagation.
+evaluations help. Each LM run gets a budget of 0, 10 or 25 evaluations, and a budget of 50
+as a declared extra. It is compared with a random search that gets the same number of
+evaluations and with ordinary backpropagation. A second set starts from a network too
+small to solve the task, so that the agent has to grow it (see [Growth](#growth-a-start-too-small-to-solve-the-task)).
 
 The pieces come from this branch:
 - `NeuralNetwork`, a Synalinks module that holds a Keras network as a trainable
@@ -32,6 +33,10 @@ Over 3 seeds, the mean test accuracy at budget 25 must be:
 `report.py` applies it, and gives no verdict unless each of the three conditions has
 all 3 seeds.
 
+Budget 50, random search 50 and the growth set below were added after the first set was
+committed. They are declared extras: none of them changes this criterion, and every run
+of every extra is reported.
+
 ## Setup
 
 The settings are in [`task.py`](task.py) and are the same for every run.
@@ -51,9 +56,9 @@ The run seed sets only the network's initialization and, for random search, its
 perturbations.
 
 The conditions:
-- **LM, budget 0, 10 or 25** ([`run_rlm.py`](run_rlm.py)): the agent gets that many
+- **LM, budget 0, 10, 25 or 50** ([`run_rlm.py`](run_rlm.py)): the agent gets that many
   `evaluate` calls.
-- **Random search, budget 10 or 25** ([`run_random_search.py`](run_random_search.py)):
+- **Random search, budget 10, 25 or 50** ([`run_random_search.py`](run_random_search.py)):
   each candidate is a Gaussian perturbation (std 0.1) of the starting weights, scored
   with the same `evaluate`. The best one is kept.
 - **Backprop** ([`run_backprop.py`](run_backprop.py)): Adam on the same starting
@@ -140,7 +145,9 @@ copies (Net2Net).
 
 ## Results
 
-Every condition ran on commit `467e1e43`, 3 seeds each. The files are in
+Budgets 0, 10 and 25, random search 10 and 25, and backprop ran on commit `467e1e43`,
+3 seeds each. Budget 50 ran on commit `4d410ed5`, and random search 50 and the growth set
+on `2fe8bcb4`; none of those commits changes the optimizer. The files are in
 [`results/`](results/): one JSON per run, the agent's messages in
 `results/trajectories/`, and [`results/summary.md`](results/summary.md), which
 `report.py` writes.
@@ -150,8 +157,10 @@ Every condition ran on commit `467e1e43`, 3 seeds each. The files are in
 | LM, budget 0 | 3 | 0.504 ± 0.006 | s0 0.511, s1 0.500, s2 0.500 |
 | LM, budget 10 | 3 | 0.523 ± 0.000 | s0 0.523, s1 0.523, s2 0.523 |
 | LM, budget 25 | 3 | 0.717 ± 0.043 | s0 0.743, s1 0.667, s2 0.740 |
+| LM, budget 50 (extra) | 3 | 0.805 ± 0.130 | s0 0.955, s1 0.743, s2 0.718 |
 | Random search, budget 10 | 3 | 0.530 ± 0.042 | s0 0.513, s1 0.578, s2 0.500 |
 | Random search, budget 25 | 3 | 0.537 ± 0.039 | s0 0.533, s1 0.578, s2 0.500 |
+| Random search, budget 50 (extra) | 3 | 0.532 ± 0.046 | s0 0.533, s1 0.578, s2 0.486 |
 | Backprop | 3 | 0.970 ± 0.002 | s0 0.972, s1 0.970, s2 0.969 |
 
 The standard deviation is the sample one (ddof = 1). Backprop chose a learning rate of
@@ -164,6 +173,12 @@ The standard deviation is the sample one (ddof = 1). Backprop chose a learning r
 A first full set, run before upstream `main` was merged into this branch, met the
 criterion too: +0.148 and +0.124. The merge changed the trainer and the format of the
 agent's messages, so every condition was run again on the merged code.
+
+**Budget 50 (extra).** The mean is 0.805 ± 0.130, 0.089 above budget 25 and 0.273 above
+random search with 50 evaluations, which stays at 0.532. The spread is wide: one seed
+reached 0.955, 1.5 points under backprop, and the other two 0.743 and 0.718, the level of
+budget 25. Three seeds cannot tell budget 50 from budget 25. All three runs spent all 50
+evaluations.
 
 ![Test accuracy by condition](results/accuracy.png)
 
@@ -180,10 +195,25 @@ agent's messages, so every condition was run again on the merged code.
 | LM, budget 25 | s0 | 0.2010 | 24,538 | 153 |
 | LM, budget 25 | s1 | 0.2629 | 37,926 | 203 |
 | LM, budget 25 | s2 | 0.1916 | 28,708 | 147 |
+| LM, budget 50 | s0 | 0.2043 | 43,488 | 234 |
+| LM, budget 50 | s1 | 0.2555 | 37,109 | 258 |
+| LM, budget 50 | s2 | 0.2807 | 46,952 | 243 |
+| LM, 1 hidden unit, budget 25 | s0 | 0.2171 | 31,408 | 171 |
+| LM, 1 hidden unit, budget 25 | s1 | 0.2234 | 40,476 | 209 |
+| LM, 1 hidden unit, budget 25 | s2 | 0.2012 | 48,708 | 141 |
 
-The 9 runs cost $1.47. The cap for the whole experiment was €30, which is $32.40 at
-the ECB reference rate of 1.0801 USD per EUR. The pilot, the development runs and the
-first full set cost $1.90 more, so these runs used `--cap-usd 30.48`.
+The 9 runs of the registered set cost $1.47. Budget 50 cost $0.74 more and the growth set
+$0.64. The cap for the whole experiment was €30, which is $32.40 at the ECB reference
+rate of 1.0801 USD per EUR, and the supplanting demo in `examples/supplanting_decision`
+shares it. `run_rlm.py` enforces it: it adds the cost that the result files record in
+`results/` (subfolders included, so `results/excluded/` counts) and in the demo's
+`results/`, plus the $1.90 that the pilot, the development runs and the first full set
+cost outside both, and refuses a run that would pass `--cap-usd`, which defaults to
+32.40. These runs started before the check counted the other folder and the $1.90: the
+registered set used `--cap-usd 30.48`, the extras `--cap-usd 30.50`, and before each
+growth run the demo's recorded spending was subtracted from it by hand.
+The check does not cover a run that crashes after its LM calls, which leaves no result
+file, nor two runs that start at once.
 
 ![Cost per LM run](results/cost.png)
 
@@ -212,15 +242,29 @@ first full set cost $1.90 more, so these runs used `--cap-usd 30.48`.
     `relu(−x0 − 0.5) + relu(−x1 − 0.5) > 1`.
   - Seed 1 reached 0.667 with "outside a square of half-width 0.75".
 
-No run found the ring itself. Every weight comes from rules the agent wrote, so the
-networks can be read: each is a handful of half-planes and a threshold.
+- **Budget 50.** All three runs spent all 50 evaluations, in 6 or 7 turns.
+  - Seed 0 reached 0.955. After linear and threshold probes it tried `"b"` when any
+    coordinate is far from zero, the sum `relu(x0 − t) + relu(−x0 − t) + relu(x1 − t) +
+    relu(−x1 − t)` above 0. It scored 0.81 at `t` = 1.0 and 0.945 at 1.25, and a sweep
+    from 1.1 to 1.5 peaked at 0.95 for 1.3 and 1.35. It submitted `t` = 1.3, a square
+    of half-width 1.3 around the ring of radius 1.5, using 4 of the 8 hidden units.
+  - Seed 1 reached 0.743 with `"a"` when `−1 < x0 < 1` (0.755 on the training batch).
+  - Seed 2 reached 0.718. It built diamonds `|x0 − cx| + |x1 − cy| < r`, but always with
+    the inside labelled `"b"`, never `"a"`, and none scored above 0.52. It submitted `"b"`
+    when `x0 > 1.2` or `x1 > 1.5` (0.675 on the training batch).
+
+Every weight comes from rules the agent wrote, so the networks can be read: each is a
+handful of half-planes and a threshold. No rule is round. The closest to the ring is the
+square of seed 0 at budget 50.
 
 ### Snippets flagged for manual review
 
 `report.py` flags any snippet that contains `grad`, `lstsq`, `optimize`, `fit(` or
-`epoch`. It flagged none. All 40 snippets were also searched for `linalg`, `polyfit`,
-`scipy`, `sklearn` and `minimize`, with no match. The snippets of budget 25 were read
-by hand: they hold only hand-written hypotheses and their evaluation.
+`epoch`. It flagged one of the 79 snippets: snippet 6 of `rlm_b50_s1`, a comment about
+"unevaluated degradation" before `submit`, a false positive. All 79 snippets were also
+searched for `linalg`, `polyfit`, `scipy`, `sklearn` and `minimize`, with no match. The
+snippets of budget 25, budget 50 and the growth set were read by hand: they hold only
+hand-written hypotheses and their evaluation.
 
 ### Limits
 
@@ -228,12 +272,117 @@ by hand: they hold only hand-written hypotheses and their evaluation.
   results say nothing about tasks without a simple closed-form boundary, or about
   larger networks.
 - **The random search is a weak baseline.** It perturbs the starting weights and barely
-  moves in 25 tries. A stronger black-box search was not measured.
+  moves in 25 or 50 tries. A stronger black-box search was not measured.
 - **Three seeds are few.** The first full set gave 0.661 ± 0.100 at budget 25, this one
-  0.717 ± 0.043.
+  0.717 ± 0.043. At budget 50 the seeds range from 0.718 to 0.955.
 - **Budget 10 is no better than random search.**
+- **The agent grows networks only a little** (see [Growth](#growth-a-start-too-small-to-solve-the-task)).
 - **Backprop is far ahead** (0.970). The case for this method is a reward without
   gradients, very few evaluations, or a network that has to be readable, not accuracy.
+
+## Growth: a start too small to solve the task
+
+In all 9 committed LM runs of budgets 0, 10 and 25, every `propose` call put the agent's
+weights into the 2→8→2 architecture it was given. No run ever changed the architecture,
+so those runs say nothing about growing a network. Eight hidden units are enough for
+every rule the agent tried.
+
+This set starts from a network that cannot solve the task, so the agent has to grow it
+to score:
+
+```python
+keras.Sequential(
+    [
+        keras.Input((2,), name="features"),
+        keras.layers.Dense(1, activation="relu", name="hidden"),
+        keras.layers.Dense(2, name="output"),
+    ],
+    name="network",
+)
+```
+
+It has 7 parameters, and `max_params` stays 1,000. With one ReLU unit both logits depend
+on the input only through one projection `w·x + b`, so the network can only cut the
+plane with a line, and no line separates two concentric rings. Backprop on this start
+scores 0.617 ± 0.002. `run_backprop.py --hidden N` runs the protocol above for a start of
+`N` hidden units, 3 seeds each, and the files are in `results/`:
+
+| Hidden units | 1 | 2 | 3 | 4 | 8 |
+| --- | --- | --- | --- | --- | --- |
+| Parameters | 7 | 12 | 17 | 22 | 42 |
+| Test accuracy, mean ± std | 0.617 ± 0.002 | 0.757 ± 0.005 | 0.935 ± 0.018 | 0.958 ± 0.001 | 0.970 ± 0.002 |
+| Per seed | 0.618, 0.617, 0.615 | 0.756, 0.752, 0.762 | 0.938, 0.952, 0.916 | 0.959, 0.957, 0.959 | 0.972, 0.970, 0.969 |
+
+The 8-unit column is the `Backprop` row of the results above. Of the 12 runs on the other
+starts, 7 picked the top of the learning-rate grid, 1e-2 (the 1-unit seed 0, the 2-unit
+seed 0, the 3-unit seeds and the 4-unit seeds 1 and 2), so the columns are what this
+grid gives, not a bound. With it, backprop needs 3 to 4 units to reach the rings. The
+agent may reach them by any change of the architecture: widening the layer, adding a
+layer, or writing a new network. Nothing requires the change to preserve what the start
+computes (Net2Net), and the agent never uses the start's weights anyway.
+
+The conditions, 3 seeds each, all on this start (`--hidden 1`, which tags the result
+files `_h1`): the LM at budget 25, random search with 25 evaluations (which perturbs the
+weights and cannot change the architecture), and backprop. The criterion below was
+written in `report.py` and its test before any LM run of this set. The backprop and
+random search runs, which call no LM, ran first.
+
+**Growth criterion.** Over 3 seeds, on the 1-hidden-unit start:
+- the network kept at budget 25 has more parameters than the start in at least 2 seeds;
+- the mean test accuracy at budget 25 is at least the mean of backprop plus 0.10;
+- it is above the mean of random search with 25 evaluations.
+
+It is an extra criterion. The registered one above is unchanged, and `report.py` gives no
+growth verdict unless each of the three conditions has all 3 seeds.
+
+### Growth results
+
+The growth set ran on commit `2fe8bcb4`. All 9 runs are kept.
+
+| Condition | Seeds | Mean ± std | Per seed |
+| --- | --- | --- | --- |
+| LM, 1 hidden unit, budget 25 | 3 | 0.656 ± 0.054 | s0 0.718, s1 0.626, s2 0.624 |
+| Random search, 1 hidden unit, budget 25 | 3 | 0.583 ± 0.053 | s0 0.522, s1 0.610, s2 0.616 |
+| Backprop, 1 hidden unit | 3 | 0.617 ± 0.002 | s0 0.618, s1 0.617, s2 0.615 |
+
+The network the LM kept, next to the start:
+
+| Seed | Layer widths | Parameters (start → kept) |
+| --- | --- | --- |
+| s0 | 3, 2 | 7 → 17 |
+| s1 | 2, 2 | 7 → 12 |
+| s2 | 2 | 7 → 6 |
+
+Random search kept 7 parameters in every seed: it cannot change the architecture.
+
+**Verdict: not met.**
+- Grew in 2 of 3 seeds (s0 and s1), against the ≥ 2 required.
+- Budget 25 minus backprop: **+0.039**, against the ≥ +0.10 required. This clause fails.
+- Budget 25 minus random search 25: **+0.073**, against the > 0 required.
+
+The three runs cost $0.64 together.
+
+What the agent did:
+- None of the three used Net2Net. Each rewrote the list of layers of the architecture and
+  wrote new weights from scratch, never copying the start's unit. No network is wider
+  than 4 units, and none found the ring, which backprop reaches with 3 to 4 units.
+- **Seed 0 (0.718).** Its first probes dropped the hidden layer to test linear rules. It
+  then wrote networks of 2 to 4 units: quadrant and wedge rules, and diamonds
+  `|x0| + |x1|` inside and outside thresholds 0.5 to 1.2. It submitted a 3-unit network,
+  `"b"` when `|x0| − x1 > 1` (0.72 on the training batch).
+- **Seed 1 (0.626).** It widened the layer to 2 units and used the pair to write a line
+  exactly, since `relu(f) − relu(−f) = f`. Its best, `"b"` when `x0 + x1 < −1.5` (0.66),
+  is a 12-parameter network that computes a line. This seed counts as grown by parameters,
+  but the network can do nothing a 7-parameter one could not.
+- **Seed 2 (0.624).** It removed the hidden layer, so the kept network has 6 parameters,
+  fewer than the start. Two of its proposals were rejected, because the weight paths did
+  not match the network it had written; it read the error and fixed it. It then probed
+  linear rules and unions of two half-planes, and submitted `"b"` when `x1 < −1.0` (0.645).
+
+The criterion counts parameters, so seed 1 passes its first clause although the network
+computes a line. Read alone, the result is that the agent changes the architecture to
+express the rules it wants to test, and that 25 evaluations were not enough to find a
+rule that cuts the plane in a ring. The growth did not pay.
 
 ## How the language model was used
 
@@ -266,13 +415,25 @@ for b in 10 25; do for s in 0 1 2; do uv run python run_random_search.py --budge
 for s in 0 1 2; do uv run python run_backprop.py --seed $s; done
 ```
 
-The LM runs need `OPENAI_API_KEY`. `run_rlm.py` reads the key variable of the model's
-provider: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`. Each run adds up
-the cost already recorded in `results/` and refuses to start if one more run could pass
-the cap. It never overwrites a result file, so move `results/` aside first.
+The extras add these runs:
 
 ```bash
-for b in 0 10 25; do for s in 0 1 2; do uv run python run_rlm.py --budget $b --seed $s --model openai/gpt-5.5 --projected-cost 1.00 --cap-usd 32.40; done; done
+for s in 0 1 2; do uv run python run_random_search.py --budget 50 --seed $s; done
+for s in 0 1 2; do uv run python run_random_search.py --budget 25 --seed $s --hidden 1; done
+for h in 1 2 3 4; do for s in 0 1 2; do uv run python run_backprop.py --seed $s --hidden $h; done; done
+```
+
+The LM runs need `OPENAI_API_KEY`. `run_rlm.py` reads the key variable of the model's
+provider: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`. Each run adds up
+the money spent so far, as the cost paragraph above describes, and refuses to start if
+one more run could pass the cap of 32.40 dollars. It never overwrites a result file or a
+trajectory, so to repeat a set, move the earlier LM files into `results/excluded/`, where
+their cost still counts and `report.py` does not read them:
+
+```bash
+mkdir -p results/excluded && mv results/rlm_*.json results/trajectories results/excluded/
+for b in 0 10 25 50; do for s in 0 1 2; do uv run python run_rlm.py --budget $b --seed $s --model openai/gpt-5.5 --projected-cost 1.00; done; done
+for s in 0 1 2; do uv run python run_rlm.py --budget 25 --seed $s --hidden 1 --model openai/gpt-5.5 --projected-cost 1.00; done
 uv run python report.py
 ```
 
