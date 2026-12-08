@@ -4,7 +4,7 @@
 
 **Type:** grilling (HITL), with `mattpocock-skills:grilling` and `mattpocock-skills:domain-modeling`.
 
-**Status:** implemented in exdsgift/synalinks#7, merged into `feat/neural-network` as `28816a1a` (2026-12-08); the 6 LM runs (`openai/gpt-5.5`, about $8, about 85 min one after the other) wait for the user's go-ahead
+**Status:** done (2026-12-08). LM runs on `28816a1a`, results and READMEs in exdsgift/synalinks#8 (`d65fcace`, `036c29a0`), waiting for the user's merge
 
 ## Facts (read from the code on `feat/neural-network`, 2026-12-08)
 
@@ -59,3 +59,11 @@ Mechanical choices, by the master:
 - **"Best so far" is a lower confidence bound.** The best child is chosen by `reward - 0.25 / sqrt(reward_count)`, and the incumbent's count grows each epoch. Its parent rescoring adds 200, and the epoch-end validation adds another 200. A new child is scored once, on 200 samples. So it must beat the incumbent by about 0.008 to 0.018 of validation accuracy, 2 to 4 of 200 samples, to replace it. The README states this when it reports the runs.
 - **The record matches the network.** `val_reward` in a proposal's record belongs to the network kept, because the trainer validates the candidate `on_batch_end` promoted, and `on_epoch_end` keeps it.
 - **LM run commands:** in the worker's handover note `ticket-26-handover.md`, side-session notes folder.
+
+## Results (2026-12-08)
+
+- **Criterion A, met:** default start, mean 0.725 after proposal 1, 0.894 after proposal 6 (+0.170), random search 6 × 25 at 0.737 (+0.158); backprop 0.076 ahead. Per seed after 6: 0.983, 0.976, 0.724.
+- **Criterion B, met:** 1-unit start, grew in 3 of 3 seeds (12, 82, 162 parameters), mean 0.897 (+0.280 over backprop h1 0.617, +0.314 over random 0.583); below 0.90.
+- **How the agent solved it:** a regular polygon of ReLU half-planes, directions `(cos θ, sin θ)`, radius 1.4 to 1.5; growing adds sides. 0 of 261 snippets flagged.
+- **Cost:** $8.47 for the 6 runs; total $18.37 of $32.40.
+- One proposal of the 1-unit seed 2 took 74 minutes because of API timeouts and retries; it does not change the result, and the submission does not mention it.

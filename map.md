@@ -37,6 +37,7 @@ Tickets 10-24 in [issues/](issues/), one file each, with **Lands in** (pull requ
 
 ## Decisions so far
 
+- [26: Rings with several proposals per run](issues/26-multi-proposal-run.md): both criteria met, A (default start 0.725 → 0.894 after 6 proposals, random 0.737) and B (1-unit start grew in 3 of 3 seeds, 0.897 vs backprop 0.617); $8.47; READMEs in exdsgift/synalinks#8
 - [25: Demo: a network supplants a Decision](issues/25-supplanting-demo.md): criterion met (b25 +0.085 and +0.018 over backprop at N = 16 and 64, −0.040 from the `Decision`); $5.14; limits stated in both READMEs (`53c990b8`).
 - [24: Experiment README and root README section](issues/24-experiment-readmes.md): both READMEs committed (`daccb634`); every rerun command checked as written.
 - [23: Full experiment runs](issues/23-full-experiment-runs.md): delivered set on `openai/gpt-5.5`, all conditions on `467e1e43` after merging upstream `main`; verdict Met (b25 0.717 vs b0 0.504 and random 0.537); no flagged snippet. The pre-sync set (`c86e09b8`, b25 0.661) also met it and is archived.
