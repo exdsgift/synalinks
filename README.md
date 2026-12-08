@@ -14,7 +14,8 @@ This fork is a submission to the
 
 Two experiments test it:
 - **the rings experiment** asks whether those evaluations help, on a two-ring
-  classification task whose fields mean nothing;
+  classification task whose fields mean nothing, and whether several proposals in a row
+  grow a network until it solves the task;
 - **the `Decision` experiment** asks whether a network the agent writes can replace an
   LM-driven `Decision` in a program, on a real dataset whose fields mean something.
 
@@ -40,9 +41,28 @@ The success criterion was fixed before the runs, and it is **met**:
 
 The 9 LM runs of the registered set cost $1.47. The extras were added afterwards: budget 50
 and random search 50, and a growth set on a start too small to solve the task, which has
-its own criterion and does **not** meet it. The 6 extra LM runs cost $1.38. The setup, the
-agent's exact instructions, the manual review of its code, the limits and the commands to
-rerun every condition are in
+its own criterion and does **not** meet it. The 6 extra LM runs cost $1.38.
+
+**Several proposals per run.** Every run above makes one proposal. In a last set the
+optimizer makes 6 in one `fit`, each from the best network so far, with 25 evaluations
+each, on both starts. Its two criteria were committed before its runs, and both are
+**met**:
+
+| Start | After proposal 1 | After proposal 6 | Random search, 6 × 25 | Backprop |
+| --- | --- | --- | --- | --- |
+| Default, 8 hidden units | 0.725 | 0.894 | 0.737 | 0.970 |
+| 1 hidden unit | 0.758 | 0.897 | 0.583 | 0.617 |
+
+- From the default start, proposal 6 is +0.170 above proposal 1 and +0.158 above random
+  search, where +0.10 was required for each. Backprop stays 0.076 ahead.
+- From the 1-hidden-unit start, the network grew in 3 of 3 seeds, to 12, 82 and 162
+  parameters, and ends +0.280 above backprop on that start.
+
+The agent solves the rings by writing a polygon: each ReLU unit is one side, and growing
+the network adds sides. The 6 runs cost $8.47.
+
+The setup, the agent's exact instructions, the manual review of its code, the limits and
+the commands to rerun every condition are in
 [`examples/weight_space_programming/README.md`](examples/weight_space_programming/README.md).
 
 **A network in place of a `Decision`.** The dataset is Breast Cancer Wisconsin
@@ -94,8 +114,8 @@ Everything else, from the network the agent wrote to the commands to rerun every
 condition, is in
 [`examples/supplanting_decision/README.md`](examples/supplanting_decision/README.md).
 
-**Spend.** The two `results/` folders record $8.00 of LM calls. With the $1.90 of the
-pilot, the development runs and the first full set of the rings, the total is $9.90,
+**Spend.** The two `results/` folders record $16.47 of LM calls. With the $1.90 of the
+pilot, the development runs and the first full set of the rings, the total is $18.37,
 against the cap of €30 ($32.40) set for this work. Both experiments check that cap
 before each LM run.
 

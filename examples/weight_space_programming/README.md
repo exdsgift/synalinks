@@ -6,6 +6,8 @@ evaluations help. Each LM run gets a budget of 0, 10 or 25 evaluations, and a bu
 as a declared extra. It is compared with a random search that gets the same number of
 evaluations and with ordinary backpropagation. A second set starts from a network too
 small to solve the task, so that the agent has to grow it (see [Growth](#growth-a-start-too-small-to-solve-the-task)).
+A third set makes 6 proposals in one run, each from the best network so far, on both
+starts (see [Several proposals per run](#several-proposals-per-run)).
 
 The pieces come from this branch:
 - `NeuralNetwork`, a Synalinks module that holds a Keras network as a trainable
@@ -33,8 +35,8 @@ Over 3 seeds, the mean test accuracy at budget 25 must be:
 `report.py` applies it, and gives no verdict unless each of the three conditions has
 all 3 seeds.
 
-Budget 50, random search 50 and the growth set below were added after the first set was
-committed. They are declared extras: none of them changes this criterion, and every run
+Budget 50, random search 50, the growth set and the set with several proposals below were
+added after the first set was committed. They are declared extras: none of them changes this criterion, and every run
 of every extra is reported.
 
 ## Setup
@@ -384,6 +386,107 @@ computes a line. Read alone, the result is that the agent changes the architectu
 express the rules it wants to test, and that 25 evaluations were not enough to find a
 rule that cuts the plane in a ring. The growth did not pay.
 
+## Several proposals per run
+
+Every run above makes one proposal: one agent writes one network, and the run ends.
+Issue #390 asks for more: writing a network, then tuning and growing it until it solves
+the task. In this set the optimizer makes 6 proposals in one `fit`, each one starting
+from the best network so far.
+
+- **How.** `--proposals 6` runs `fit` for 6 epochs of one batch, so each epoch is one
+  proposal, with `population_size=1`. Each proposal is a new agent in a new sandbox,
+  with a budget of 25 evaluations, so 150 per run. It sees the parent network and that
+  network's mean reward on the training batch, and nothing of the earlier proposals.
+- **The parent.** Each child is scored on the 200 validation rows, and the next
+  proposal starts from the best child so far. "Best" is the optimizer's lower confidence
+  bound, `reward - 0.25 / sqrt(reward_count)`. The kept network is measured again at
+  every epoch, so a new child must beat it by about 2 to 4 validation rows to replace
+  it. The start never enters the population, so the network of proposal 1 is kept
+  whatever its score.
+- **Records.** After each proposal, a callback keeps the network, its validation reward,
+  its size, and the cost and agent turns of the proposal. Each kept network is scored on
+  the test split after `fit`, so no test score touches the training.
+
+Random search runs the same way, with `run_random_search.py --proposals 6`: 25
+perturbations per proposal, from the best network so far.
+
+Both criteria were written in `report.py` and its test in commit
+[`71a6baa9`](https://github.com/exdsgift/synalinks/commit/71a6baa9), before any run of
+this set, LM or random search. They compare means over 3 seeds, on the network kept
+after the proposal named:
+- **A, iterating, from the default start.** The mean after proposal 6 is at least the
+  mean after proposal 1 of the same runs plus 0.10, and at least random search with 6
+  proposals plus 0.10. The distance to backprop is reported, with no threshold.
+- **B, growing, from the 1-hidden-unit start.** The growth criterion above, with 6
+  proposals: the kept network has more parameters than the start in at least 2 seeds,
+  its mean is at least backprop on that start plus 0.10, and it is above random search
+  with 6 proposals. Whether the mean reaches 0.90 is reported apart, with no verdict.
+
+### Results with several proposals
+
+The set ran on commit `28816a1a`. All 12 runs are kept. Mean test accuracy after each
+proposal, 3 seeds each:
+
+| Condition | 1 | 2 | 3 | 4 | 5 | 6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| LM, default start | 0.725 | 0.749 | 0.855 | 0.864 | 0.865 | 0.894 |
+| Random search, default start | 0.537 | 0.606 | 0.646 | 0.676 | 0.720 | 0.737 |
+| LM, 1 hidden unit | 0.758 | 0.780 | 0.886 | 0.897 | 0.897 | 0.897 |
+| Random search, 1 hidden unit | 0.583 | 0.583 | 0.583 | 0.583 | 0.583 | 0.583 |
+
+![Test accuracy by number of proposals](results/proposals.png)
+
+Each LM run, with the network it kept after proposal 6:
+
+| Start | Seed | After proposal 1 | After proposal 6 | Layer widths | Parameters (start → kept) | Cost (USD) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Default | s0 | 0.620 | 0.983 | 64, 2 | 42 → 322 | 1.4311 |
+| Default | s1 | 0.942 | 0.976 | 8, 2 | 42 → 42 | 1.3990 |
+| Default | s2 | 0.612 | 0.724 | 8, 2 | 42 → 42 | 1.6544 |
+| 1 hidden unit | s0 | 0.932 | 0.976 | 32, 2 | 7 → 162 | 1.1740 |
+| 1 hidden unit | s1 | 0.740 | 0.739 | 2, 2 | 7 → 12 | 1.3637 |
+| 1 hidden unit | s2 | 0.603 | 0.976 | 16, 2 | 7 → 82 | 1.4477 |
+
+**Criterion A: met.**
+- Proposal 6 minus proposal 1: **+0.170**, against the ≥ +0.10 required.
+- Proposal 6 minus random search with 6 proposals: **+0.158**, against the ≥ +0.10
+  required.
+- Backprop minus proposal 6: +0.076, reported with no threshold.
+
+**Criterion B: met.**
+- Grew in 3 of 3 seeds, against the ≥ 2 required.
+- Proposal 6 minus backprop on the 1-hidden-unit start: **+0.280**, against the ≥ +0.10
+  required.
+- Proposal 6 minus random search with 6 proposals: **+0.314**, against the > 0 required.
+- Reported apart: the mean is 0.897, below 0.90.
+
+The 6 LM runs cost $8.47 together, from $1.17 to $1.65 each.
+
+What the agent did:
+- **The rule that solves the rings is a polygon.** Each hidden ReLU unit computes
+  `relu(d·x − t)` for a direction `d`, and the output adds the units to the logit of
+  `"b"`, so the network answers `"b"` outside a regular polygon of radius `t`. The four
+  runs that end at 0.976 or above all wrote one, with directions `(cos θ, sin θ)` around
+  the circle. In the code we read, the radius is between 1.4 and 1.5, between the rings
+  at 1 and 2.
+- **Growing means more sides.** From the 1-hidden-unit start, seed 0 went to 4, 8 and
+  then 32 units. Seed 2 first removed the hidden layer (6 parameters), then wrote 4 and
+  16 units. From the default start, seed 0 widened to 64 units at proposal 5, for
+  +0.005; seed 1 reached 0.976 with an octagon in the 8 units it had.
+- **Two seeds stalled.** Default seed 2 stayed at 0.612 for three proposals and ended at
+  0.724, after a polygon in its last proposal. On the 1-hidden-unit start, seed 1 kept
+  the 2-unit network of its first proposal: no later child replaced it.
+- **No proposal fits the data.** None of the 261 snippets of the 36 proposals contains a
+  flagged word (`grad`, `lstsq`, `optimize`, `fit(`, `epoch`).
+
+What these results do not show:
+- **The budget is six times larger.** A run spends 150 evaluations, against 25 for the
+  single-proposal runs. Random search with the same 6 × 25 is the baseline that matches
+  it, and it reaches 0.737 and 0.583.
+- **Backprop is still ahead from the default start**: 0.970 against 0.894, with one seed
+  in three stalled at 0.724.
+- **Three seeds.** The per-seed spread is wide, from 0.724 to 0.983 on the same start.
+
 ## How the language model was used
 
 - **Final runs:** the optimizer calls `openai/gpt-5.5` through litellm, for every LM run
@@ -421,6 +524,7 @@ The extras add these runs:
 for s in 0 1 2; do uv run python run_random_search.py --budget 50 --seed $s; done
 for s in 0 1 2; do uv run python run_random_search.py --budget 25 --seed $s --hidden 1; done
 for h in 1 2 3 4; do for s in 0 1 2; do uv run python run_backprop.py --seed $s --hidden $h; done; done
+for h in 8 1; do for s in 0 1 2; do uv run python run_random_search.py --budget 25 --seed $s --hidden $h --proposals 6; done; done
 ```
 
 The LM runs need `OPENAI_API_KEY`. `run_rlm.py` reads the key variable of the model's
@@ -434,10 +538,12 @@ their cost still counts and `report.py` does not read them:
 mkdir -p results/excluded && mv results/rlm_*.json results/trajectories results/excluded/
 for b in 0 10 25 50; do for s in 0 1 2; do uv run python run_rlm.py --budget $b --seed $s --model openai/gpt-5.5 --projected-cost 1.00; done; done
 for s in 0 1 2; do uv run python run_rlm.py --budget 25 --seed $s --hidden 1 --model openai/gpt-5.5 --projected-cost 1.00; done
+for h in 8 1; do for s in 0 1 2; do uv run python run_rlm.py --budget 25 --seed $s --hidden $h --proposals 6 --model openai/gpt-5.5 --projected-cost 1.50; done; done
 uv run python report.py
 ```
 
-`report.py` writes `results/summary.md`, `results/accuracy.png` and `results/cost.png`.
+`report.py` writes `results/summary.md`, `results/accuracy.png`, `results/cost.png` and
+`results/proposals.png`.
 
 The baselines repeat their numbers exactly. The LM runs do not, because the model
 samples at its default temperature: the first full set scored 0.661 ± 0.100 at budget 25,
