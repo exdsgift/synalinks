@@ -160,6 +160,16 @@ purpose. The reasons are in the design's
     README;
   - `examples/supplanting_decision/`: the `Decision` experiment, its data, its results
     and its README.
+- three fixes to upstream code found while building this work, each opened from upstream
+  `main` with a failing test and merged upstream:
+  - [SynaLinks/synalinks#499](https://github.com/SynaLinks/synalinks/pull/499):
+    `Module.get_build_config` keeps the input schema, which `NeuralNetwork` works around
+    on this branch;
+  - [SynaLinks/synalinks#500](https://github.com/SynaLinks/synalinks/pull/500): OMEGA
+    masks only the top level of a variable, so nested records such as a network's weights
+    survive;
+  - [SynaLinks/synalinks#501](https://github.com/SynaLinks/synalinks/pull/501): a
+    `MirageSandbox` no longer moves the host process's working directory to `/`.
 
 ---
 
