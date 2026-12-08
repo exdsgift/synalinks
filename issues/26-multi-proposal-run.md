@@ -31,3 +31,11 @@ Round 1 (2026-12-08, the user took the master's recommendations):
   - **B, growing until it solves:** from the 1-unit start (7 parameters), the proposals grow the network until it solves the task.
 - **Proposals:** K = 6 per run, fixed, no early stop, budget 25 per proposal; 3 seeds per start, about $8 in all.
 - **Parent rule:** `population_size=1`, so each proposal starts from the best network so far by validation score. Proposal 2 starts from proposal 1's network even if it is worse than the start, which never enters the population.
+
+Round 2 asked on 2026-12-08: the criterion of A, the criterion of B, the baselines.
+
+Mechanical choices, by the master:
+- **Where:** the rings folder. `run_rlm.py` and `run_random_search.py` get `--proposals K` (default 1): `epochs=K` and `population_size=1`. Results go to `rlm_k6_b25_s<seed>.json` and `rlm_h1_k6_b25_s<seed>.json`, and the same names with `random_` for random search.
+- **Recorded per proposal, at no LM cost:** the test accuracy, validation score and size of the network kept after it, its cost and agent turns, and its trajectory (`last_trajectory` keeps only the last, so a callback collects each).
+- **Report:** a plot of test accuracy against the number of proposals for both starts, with random search and backprop as lines; the criteria are written in `report.py` and its test, and committed before any LM run of this set.
+
