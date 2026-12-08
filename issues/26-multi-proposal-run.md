@@ -4,7 +4,7 @@
 
 **Type:** grilling (HITL), with `mattpocock-skills:grilling` and `mattpocock-skills:domain-modeling`.
 
-**Status:** round 1 asked (2026-12-08)
+**Status:** round 1 answered, round 2 asked (2026-12-08)
 
 ## Facts (read from the code on `feat/neural-network`, 2026-12-08)
 
@@ -25,4 +25,9 @@ The root README and the demo README say that the validation half "decides what s
 
 ## Answer so far
 
-Round 1 asked on 2026-12-08: the claim and the start network, the number of proposals, the parent rule.
+Round 1 (2026-12-08, the user took the master's recommendations):
+- **Claims and starts:** both, each with its own criterion, the default 8-unit start first.
+  - **A, iterating closes the gap:** from the 8-unit start (42 parameters), test accuracy rises with the proposals.
+  - **B, growing until it solves:** from the 1-unit start (7 parameters), the proposals grow the network until it solves the task.
+- **Proposals:** K = 6 per run, fixed, no early stop, budget 25 per proposal; 3 seeds per start, about $8 in all.
+- **Parent rule:** `population_size=1`, so each proposal starts from the best network so far by validation score. Proposal 2 starts from proposal 1's network even if it is worse than the start, which never enters the population.
