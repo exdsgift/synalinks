@@ -21,7 +21,7 @@
 
 ## Found in passing
 
-The root README and the demo README say that the validation half "decides what survives". With one proposal per run it chooses nothing (see above). The spec says it right ("Across proposals, the outer loop keeps candidates by validation reward").
+The root README and the demo README say that the validation half "decides what survives". With one proposal per run it chooses nothing (see above). The spec says it right ("Across proposals, the outer loop keeps candidates by validation reward"). Fixed in both READMEs in `b77c7318` (2026-12-08).
 
 ## Answer so far
 
