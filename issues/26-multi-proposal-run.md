@@ -4,7 +4,7 @@
 
 **Type:** grilling (HITL), with `mattpocock-skills:grilling` and `mattpocock-skills:domain-modeling`.
 
-**Status:** design done, implementation dispatched (2026-12-08)
+**Status:** implemented in exdsgift/synalinks#7 (reviewed by the master, 2026-12-08); the LM runs (about $8) wait for the user's go-ahead
 
 ## Facts (read from the code on `feat/neural-network`, 2026-12-08)
 
@@ -49,3 +49,13 @@ Mechanical choices, by the master:
 - **Recorded per proposal, at no LM cost:** the test accuracy, validation score and size of the network kept after it, its cost and agent turns, and its trajectory (`last_trajectory` keeps only the last, so a callback collects each).
 - **Report:** a plot of test accuracy against the number of proposals for both starts, with random search and backprop as lines; the criteria are written in `report.py` and its test, and committed before any LM run of this set.
 
+## Implementation (exdsgift/synalinks#7, 2026-12-08)
+
+- **Commits:** `981eaebf` adds `task.run(..., proposals=K)` and `--proposals` in both run scripts. `71a6baa9` commits the criteria A and B in `report.py` and its tests, before any K=6 number. `0b4fff1d` adds the random-search runs. 167 tests pass in the container (checked by the master too).
+- **Random search, 6 proposals of 25**, mean test accuracy after proposals 1 to 6:
+  - default start: 0.537, 0.606, 0.646, 0.676, 0.720, 0.737;
+  - 1-unit start: 0.583 flat (no child beat its parent on validation).
+- **Bars the LM must clear:** criterion A, at least 0.837 after proposal 6 (0.737 + 0.10), with backprop at 0.970. Criterion B, a mean of at least 0.717 (backprop h1 0.617 + 0.10), above 0.583, with growth in 2 of 3 seeds.
+- **"Best so far" is a lower confidence bound.** The best child is chosen by `reward - 0.25 / sqrt(reward_count)`, and the incumbent's count grows each epoch. Its parent rescoring adds 200, and the epoch-end validation adds another 200. A new child is scored once, on 200 samples. So it must beat the incumbent by about 0.008 to 0.018 of validation accuracy, 2 to 4 of 200 samples, to replace it. The README states this when it reports the runs.
+- **The record matches the network.** `val_reward` in a proposal's record belongs to the network kept, because the trainer validates the candidate `on_batch_end` promoted, and `on_epoch_end` keeps it.
+- **LM run commands:** in the worker's handover note `ticket-26-handover.md`, side-session notes folder.
