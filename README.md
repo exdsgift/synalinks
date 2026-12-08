@@ -48,9 +48,11 @@ rerun every condition are in
 **A network in place of a `Decision`.** The dataset is Breast Cancer Wisconsin
 (Diagnostic): 10 measurements of a breast mass per row. A `Decision` answers "malignant or
 benign" with one LM call per row. The agent writes a 10 → 8 → 2 network from the
-descriptions of the fields, the same text the `Decision` reads, with N labelled rows: half
-of them are scored by `evaluate`, and half decide what survives. Backprop gets the same
-rows. Test accuracy on 200 fixed rows, over 3 seeds, with the LM runs on `openai/gpt-5.5`:
+descriptions of the fields, the same text the `Decision` reads, with N labelled rows.
+`evaluate` scores on half of them. The other half is the validation batch, which chooses
+nothing with one proposal per run. Backprop trains on the first half and picks its
+learning rate on the second. Test accuracy on 200 fixed rows, over 3 seeds, with the LM
+runs on `openai/gpt-5.5`:
 
 | Condition | Seeds | Mean ± std |
 | --- | --- | --- |

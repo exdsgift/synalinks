@@ -22,7 +22,7 @@ Fixed before any run.
 | Data | Breast Cancer Wisconsin (Diagnostic), the 10 "mean" features, raw values: 569 rows, 212 malignant and 357 benign. Each field's description gives its documented range: its minimum and maximum over all 569 rows, test rows included, with no label. |
 | Shared data models | One `Features` data model for the `Decision` and the network, and the output `Diagnosis` with `label: Literal["malignant", "benign"]`. |
 | Test set | 200 rows, stratified (75 malignant, 125 benign), drawn once with data seed 0 and the same for every condition. |
-| Labelled rows | N ∈ {16, 64, 256}, drawn for each seed from the other 369 rows: N/2 form the training batch (what `evaluate` scores) and N/2 the validation batch (which decides what survives). |
+| Labelled rows | N ∈ {16, 64, 256}, drawn for each seed from the other 369 rows: N/2 form the training batch (what `evaluate` scores) and N/2 the validation batch. The optimizer scores the submitted network on the validation batch, but with one proposal per run that score chooses nothing: the starting network never enters the population of candidates, so the network the proposal ends with is kept whatever its score. Backprop picks its learning rate on the validation batch. |
 | Starting network | 10 → 8 → 2 MLP, 106 parameters, `max_params` = 1,000, one proposal per run. |
 | Seeds | 3 per condition, except the `Decision`. |
 
