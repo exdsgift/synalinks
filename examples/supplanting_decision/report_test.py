@@ -104,7 +104,7 @@ class ReportTest(testing.TestCase):
         text = self._report(**runs)
 
         self.assertIn("**Not decidable**", text)
-        self.assertIn("WSP, budget 25, N = 16 has 2", text)
+        self.assertIn("LM, budget 25, N = 16 has 2", text)
         self.assertIn("Decision, zero-shot has 0", text)
 
     def test_optional_conditions_may_be_missing_and_a_stray_file_counts_in_none(self):
@@ -133,7 +133,7 @@ class ReportTest(testing.TestCase):
         text = self._report(results)
 
         self.assertIn("**Met.**", text)
-        self.assertIn("| WSP, budget 25, N = 64 | 3 |", text)
+        self.assertIn("| LM, budget 25, N = 64 | 3 |", text)
         self.assertNotIn("rlm_b25_n64_s3", text)
 
     def test_a_condition_shows_its_accuracy_balanced_accuracy_and_per_seed_scores(self):
@@ -141,7 +141,7 @@ class ReportTest(testing.TestCase):
 
         # The sample standard deviation: 0.1 for these three seeds, none for one.
         self.assertIn(
-            "| WSP, budget 25, N = 64 | 3 | 0.600 ± 0.100 | 0.500 ± 0.100 "
+            "| LM, budget 25, N = 64 | 3 | 0.600 ± 0.100 | 0.500 ± 0.100 "
             "| s0 0.500, s1 0.600, s2 0.700 |",
             text,
         )
@@ -155,7 +155,7 @@ class ReportTest(testing.TestCase):
         # 7.5 dollars per 1,000 predictions, 4.2 s each; the network 0.4 ms for free,
         # and 0.0123 dollars and 30 s of training.
         self.assertIn("| Decision, zero-shot | 7.50 | 4,200.0 | none | n/a |", text)
-        self.assertIn("| WSP, budget 25, N = 64 | 0.00 | 0.4 | 0.0123 | 30 |", text)
+        self.assertIn("| LM, budget 25, N = 64 | 0.00 | 0.4 | 0.0123 | 30 |", text)
         self.assertIn("| Backprop, N = 64 | 0.00 | n/a | 0.0000 | 30 |", text)
 
     def test_the_learning_rates_of_backprop_show_which_choices_were_a_tie_break(self):
