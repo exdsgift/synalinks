@@ -57,7 +57,7 @@ cd examples/weight_space_programming && pytest && python report.py  # about 12 m
 ```
 
 `report.py` rebuilds `results/summary.md` and the figures from the committed results, and
-`git status` then shows no change. On Linux or Apple silicon, `uv sync --extra neural`
+`git status` on the host then shows no change. On Linux or Apple silicon, `uv sync --extra neural`
 and `uv run` also work on the host. The `Rerun` section of each example README gives
 every other command, the language model runs included.
 
