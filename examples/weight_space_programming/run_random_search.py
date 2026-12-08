@@ -1,10 +1,13 @@
 """The random-search baseline: Gaussian perturbations of the parent's weights.
 
     python run_random_search.py --budget {10,25,50} --seed N [--hidden UNITS]
+        [--proposals K]
 
 It needs no language model and no API key. The result goes to
 `results/random_b<budget>_s<seed>.json`, or `random_h<units>_b...` for a start other
-than the default 8 hidden units.
+than the default 8 hidden units. With `--proposals K` above 1 it makes K proposals in one
+`fit`, each from the best network so far, with the budget of each; the result then holds a
+`proposals` list and the file name carries `_k<K>`.
 """
 
 import argparse
@@ -20,6 +23,7 @@ import synalinks
 from synalinks.src.optimizers.weight_space_programmer import COUNTERS
 
 STD = 0.1
+RESULTS = Path(__file__).parent / "results"
 
 
 class RandomSearch(synalinks.WeightSpaceProgrammer):
@@ -45,10 +49,11 @@ class RandomSearch(synalinks.WeightSpaceProgrammer):
         return (np.asarray(values) + self.rng.normal(0, STD, len(values))).tolist()
 
 
-async def main(budget, seed, hidden=task.HIDDEN):
-    optimizer = RandomSearch(seed=seed, max_evaluations=budget)
+async def main(budget, seed, hidden=task.HIDDEN, proposals=1, results=RESULTS):
+    # `population_size=1`: each proposal starts from the best network so far.
+    optimizer = RandomSearch(seed=seed, max_evaluations=budget, population_size=1)
     started = time.perf_counter()
-    accuracy, size = await task.run(optimizer, seed, hidden)
+    accuracy, size, records, _ = await task.run(optimizer, seed, hidden, proposals)
     result = {
         "budget": budget,
         "seed": seed,
@@ -58,11 +63,9 @@ async def main(budget, seed, hidden=task.HIDDEN):
         "evaluate_seconds": optimizer.evaluate_seconds,
         "wall_seconds": time.perf_counter() - started,
     }
-    path = (
-        Path(__file__).parent
-        / "results"
-        / f"random{task.variant(hidden)}_b{budget}_s{seed}.json"
-    )
+    if proposals > 1:
+        result["proposals"] = records
+    path = results / f"random{task.variant(hidden, proposals)}_b{budget}_s{seed}.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(result, indent=2))
     print(f"test accuracy {accuracy:.3f} -> {path}")
@@ -73,9 +76,17 @@ def parse_args(argv=None):
     parser.add_argument("--budget", type=int, choices=[10, 25, 50], required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--hidden", type=int, default=task.HIDDEN, help="start units")
+    parser.add_argument(
+        "--proposals",
+        type=int,
+        default=1,
+        choices=range(1, 11),
+        metavar="K",
+        help="proposals in one run, from 1 to 10",
+    )
     return parser.parse_args(argv)
 
 
 if __name__ == "__main__":
     args = parse_args()
-    asyncio.run(main(args.budget, args.seed, args.hidden))
+    asyncio.run(main(args.budget, args.seed, args.hidden, args.proposals))

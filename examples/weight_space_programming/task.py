@@ -5,6 +5,7 @@ concentric rings. Every script imports this module, so that all conditions share
 the data, the starting network, the program and the `fit` call.
 """
 
+import copy
 import math
 import os
 from typing import Literal
@@ -12,6 +13,7 @@ from typing import Literal
 import numpy as np
 
 import synalinks
+from synalinks.src.optimizers.weight_space_programmer import CONTENT_KEYS
 
 DATA_SEED = 0  # the same data for every run: the run seed does not touch it
 NOISE = 0.25  # standard deviation of the radius
@@ -53,9 +55,11 @@ def make_data():
     return [_split(rng, size) for size in SPLIT_SIZES]
 
 
-def variant(hidden):
-    """The tag a result file name gets when the start is not the default one."""
-    return "" if hidden == HIDDEN else f"_h{hidden}"
+def variant(hidden, proposals=1):
+    """The tag a result file name gets when the start or the number of proposals is not
+    the default one."""
+    start = "" if hidden == HIDDEN else f"_h{hidden}"
+    return start + (f"_k{proposals}" if proposals > 1 else "")
 
 
 def starting_network(seed, hidden=HIDDEN):
@@ -89,6 +93,41 @@ def _size(program):
     return {"parameters": parameters, "layer_widths": widths}
 
 
+class Proposals(synalinks.callbacks.Callback):
+    """Keeps what each proposal, one epoch, leaves behind.
+
+    The trainer runs the callbacks after the optimizer's `on_epoch_end`, which assigns
+    the best child so far to the variable: the network kept is the one that the variable
+    holds then. The optimizer overwrites its trajectory at every proposal, and its
+    counters and its language model's cost are running totals.
+    """
+
+    def __init__(self, optimizer):
+        super().__init__()
+        self.optimizer = optimizer
+        self.networks, self.records, self.trajectories = [], [], []
+        self.cost = self.turns = 0
+
+    def on_epoch_end(self, epoch, logs=None):
+        variable = self.program.trainable_variables[0]
+        network = {key: copy.deepcopy(variable.get(key)) for key in CONTENT_KEYS}
+        parameters, widths = network_size(network["weights"])
+        cost = getattr(self.optimizer.language_model, "cumulated_cost", 0.0)
+        turns = self.optimizer.agent_turns
+        self.networks.append(network)
+        self.records.append(
+            {
+                "val_reward": float(logs["val_reward"]),
+                "parameters": parameters,
+                "layer_widths": widths,
+                "cost": cost - self.cost,
+                "agent_turns": turns - self.turns,
+            }
+        )
+        self.trajectories.append(self.optimizer.last_trajectory or [])
+        self.cost, self.turns = cost, turns
+
+
 async def build_program(seed, hidden=HIDDEN):
     inputs = synalinks.Input(data_model=Features)
     outputs = await synalinks.NeuralNetwork(
@@ -100,13 +139,26 @@ async def build_program(seed, hidden=HIDDEN):
     return synalinks.Program(inputs=inputs, outputs=outputs)
 
 
-async def run(optimizer, seed, hidden=HIDDEN):
-    """Train the program with `optimizer`, and return its test accuracy and the size of
-    the network it keeps next to the one it started from."""
+async def _test_accuracy(program, x, y):
+    # One batch, as for validation.
+    metrics = await program.evaluate(x=x, y=y, batch_size=len(x), verbose=0)
+    return metrics["reward"]  # the mean of ExactMatch is the accuracy
+
+
+async def run(optimizer, seed, hidden=HIDDEN, proposals=1):
+    """Train the program with `optimizer`, and return its test accuracy, the size of the
+    network it keeps next to the one it started from, a record of each proposal and its
+    trajectory.
+
+    The record of a proposal describes the network kept after it: test accuracy,
+    validation reward and size, and the cost and agent turns of the proposal. With
+    `population_size=1` each proposal starts from the best child so far.
+    """
     (x_train, y_train), (x_val, y_val), (x_test, y_test) = make_data()
     program = await build_program(seed, hidden)
     start = _size(program)
     program.compile(reward=synalinks.rewards.ExactMatch(), optimizer=optimizer)
+    recorder = Proposals(optimizer)
     # One epoch of one batch is one proposal, and every child is scored on the
     # whole validation split.
     await program.fit(
@@ -116,12 +168,16 @@ async def run(optimizer, seed, hidden=HIDDEN):
         validation_batch_size=len(x_val),  # one batch, as in the test evaluation below
         batch_size=len(x_train),
         minibatch_size=None,
-        epochs=1,
+        epochs=proposals,
+        callbacks=[recorder],
     )
-    # One batch: `evaluate` averages the batch means, so a short last batch would
-    # weigh as much as a full one.
-    metrics = await program.evaluate(
-        x=x_test, y=y_test, batch_size=len(x_test), verbose=0
-    )
+    # After `fit`, so that no test evaluation touches the training. The last network is
+    # the one `fit` ended on: `on_train_end` assigns the best child, as `on_epoch_end`
+    # did.
+    accuracies = []
+    for network in recorder.networks:
+        program.trainable_variables[0].update(network)
+        accuracies.append(await _test_accuracy(program, x_test, y_test))
     size = {"start_parameters": start["parameters"], **_size(program)}
-    return metrics["reward"], size  # the mean of ExactMatch is the accuracy
+    records = [{"test_accuracy": a, **r} for a, r in zip(accuracies, recorder.records)]
+    return accuracies[-1], size, records, recorder.trajectories

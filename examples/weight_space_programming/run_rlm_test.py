@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -63,14 +65,16 @@ class RunRlmTest(testing.TestCase):
             (results / f"{name}.json").write_text(json.dumps({"cost": cost}))
         return results
 
-    async def _refused(self, pattern, environ, results, model="openrouter/test"):
+    async def _refused(
+        self, pattern, environ, results, model="openrouter/test", **kwargs
+    ):
         """Check that `main` stops with `pattern` and trains nothing."""
         with (
             mock.patch.dict(os.environ, environ, clear=True),
             mock.patch.object(run_rlm.task, "run") as run,
             self.assertRaisesRegex(SystemExit, pattern),
         ):
-            await run_rlm.main(25, 0, model, 1.0, 3.0, results)
+            await run_rlm.main(25, 0, model, 1.0, 3.0, results, **kwargs)
         run.assert_not_called()
 
     async def test_a_run_over_the_cap_is_refused_before_training(self):
@@ -159,6 +163,15 @@ class RunRlmTest(testing.TestCase):
 
                 self.assertEqual("invalid choice" not in run.stderr, accepted)
 
+    def test_the_command_line_takes_the_proposals_of_a_run(self):
+        command = ["--budget", "25", "--seed", "0", "--model", "openai/test"]
+        command += ["--projected-cost", "1"]
+
+        self.assertEqual(run_rlm.parse_args(command).proposals, 1)
+        self.assertEqual(run_rlm.parse_args([*command, "--proposals", "6"]).proposals, 6)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            run_rlm.parse_args([*command, "--proposals", "0"])
+
     async def test_a_run_without_an_api_key_is_refused_before_training(self):
         await self._refused("OPENROUTER_API_KEY", {}, self._results())
 
@@ -173,6 +186,11 @@ class RunRlmTest(testing.TestCase):
 
         await self._refused("rlm_b25_s0.json exists", KEY, results)
 
+    async def test_a_result_with_proposals_is_never_overwritten(self):
+        results = self._results(rlm_k6_b25_s0=0.1)
+
+        await self._refused("rlm_k6_b25_s0.json exists", KEY, results, proposals=6)
+
     async def test_a_leftover_trajectory_is_never_overwritten(self):
         results = self._results()
         (results / "trajectories").mkdir()
@@ -185,7 +203,7 @@ class RunRlmTest(testing.TestCase):
         with (
             mock.patch.dict(os.environ, KEY),
             mock.patch.object(
-                run_rlm.task, "run", mock.AsyncMock(return_value=(0.5, {}))
+                run_rlm.task, "run", mock.AsyncMock(return_value=(0.5, {}, [{}], [[]]))
             ),
             self.assertRaisesRegex(SystemExit, "No language model call succeeded"),
         ):
@@ -259,3 +277,65 @@ class RunRlmTest(testing.TestCase):
             (result["start_parameters"], result["parameters"], result["layer_widths"]),
             (7, 17, [3, 2]),
         )
+
+    async def test_each_proposal_starts_from_the_best_child_so_far(self):
+        results = Path(self.get_temp_dir())
+        task_run = mock.AsyncMock(return_value=(0.5, {}, [{}], [[]]))
+        with (
+            mock.patch.dict(os.environ, KEY),
+            mock.patch.object(run_rlm.task, "run", task_run),
+            self.assertRaises(SystemExit),  # no language model call
+        ):
+            await run_rlm.main(25, 0, "openrouter/test", 1.0, 30.0, results, proposals=6)
+
+        optimizer, seed, hidden, proposals = task_run.call_args.args
+        self.assertEqual(optimizer.population_size, 1)
+        self.assertEqual((seed, hidden, proposals), (0, run_rlm.task.HIDDEN, 6))
+
+    async def test_a_run_with_proposals_writes_each_one_and_its_trajectory(self):
+        results = Path(self.get_temp_dir())
+        responses = [Response(r) for r in scripted_agent(SNIPPETS) * 2]
+        with (
+            mock.patch.dict(os.environ, KEY),
+            mock.patch("litellm.acompletion", side_effect=responses),
+        ):
+            await run_rlm.main(
+                25, 3, "openrouter/test", 1.0, 30.0, results, hidden=1, proposals=2
+            )
+
+        result = json.loads((results / "rlm_h1_k2_b25_s3.json").read_text())
+        first, second = result["proposals"]
+        self.assertEqual(result["test_accuracy"], second["test_accuracy"])
+        self.assertEqual(
+            set(first),
+            {"test_accuracy", "val_reward", "parameters", "layer_widths"}
+            | {"cost", "agent_turns"},
+        )
+        self.assertEqual((first["parameters"], first["layer_widths"]), (7, [1, 2]))
+        self.assertEqual(result["agent_turns"], 6)
+        self.assertEqual([p["agent_turns"] for p in (first, second)], [3, 3])
+        self.assertAlmostEqual(result["cost"], 6 * COST_PER_CALL)
+        self.assertAlmostEqual(first["cost"] + second["cost"], result["cost"])
+        trajectories = json.loads(
+            (results / "trajectories" / "rlm_h1_k2_b25_s3.json").read_text()
+        )
+        self.assertEqual(len(trajectories), 2)
+        for trajectory in trajectories:
+            self.assertIn(SNIPPETS[0], json.dumps(trajectory))
+
+    async def test_a_run_with_one_proposal_keeps_its_result_without_the_list(self):
+        results = Path(self.get_temp_dir())
+        responses = [Response(r) for r in scripted_agent(SNIPPETS)]
+        with (
+            mock.patch.dict(os.environ, KEY),
+            mock.patch("litellm.acompletion", side_effect=responses),
+        ):
+            await run_rlm.main(25, 3, "openrouter/test", 1.0, 30.0, results)
+
+        self.assertNotIn(
+            "proposals", json.loads((results / "rlm_b25_s3.json").read_text())
+        )
+        trajectory = json.loads(
+            (results / "trajectories" / "rlm_b25_s3.json").read_text()
+        )
+        self.assertIsInstance(trajectory[0], dict)  # the messages, not a list of them

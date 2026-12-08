@@ -18,6 +18,26 @@ GROWTH_RUNS = dict(
 )
 
 
+def steps(first, last):
+    """The test accuracy after each of the 6 proposals of a run: from `first` to `last`."""
+    return [first + (last - first) * i / 5 for i in range(5)] + [last]
+
+
+# Criterion A, on the 8-hidden-unit start with 6 proposals: the LM gains 0.25 over its
+# first proposal and leads random search by 0.26; backprop is 0.17 ahead.
+ITERATING_RUNS = dict(
+    rlm_k6_b25=[steps(0.55, 0.80)] * 3,
+    random_k6_b25=[steps(0.50, 0.54)] * 3,
+    backprop=[0.97] * 3,
+)
+# Criterion B, on the 1-hidden-unit start with 6 proposals.
+SOLVING_RUNS = dict(
+    rlm_h1_k6_b25=[steps(0.60, 0.95)] * 3,
+    random_h1_k6_b25=[steps(0.55, 0.58)] * 3,
+    backprop_h1=[0.63] * 3,
+)
+
+
 def tool_call(code, name="run_python_code"):
     arguments = json.dumps({"code": code})
     return {
@@ -41,7 +61,12 @@ class ReportTest(testing.TestCase):
         results = Path(self.get_temp_dir())
         for key, values in accuracies.items():
             for seed, accuracy in enumerate(values):
-                run = {"seed": seed, "test_accuracy": accuracy, "wall_seconds": 30.0}
+                # A list is the accuracy after each proposal of a run with several.
+                run = {"seed": seed, "wall_seconds": 30.0}
+                if isinstance(accuracy, list):
+                    run["proposals"] = [{"test_accuracy": a} for a in accuracy]
+                    accuracy = accuracy[-1]
+                run["test_accuracy"] = accuracy
                 if key.startswith("rlm"):
                     budget = int(key.rsplit("_b", 1)[1])
                     run |= {"budget": budget, "cost": 0.0123, "total_tokens": 12345}
@@ -258,3 +283,229 @@ class ReportTest(testing.TestCase):
         # Not code of `run_python_code`, or without a flagged word.
         for ignored in ("w = np.zeros(8)", "grad = 1", "call grad", "lstsq in an output"):
             self.assertNotIn(ignored, review)
+
+    def test_the_iterating_verdict_is_met_when_proposal_6_gains_and_leads_random_search(
+        self,
+    ):
+        text = self._report(**ITERATING_RUNS)
+        criterion_a = text.split("### Criterion A")[1].split("### Criterion B")[0]
+
+        self.assertIn(report.ITERATING_CRITERION, criterion_a)
+        self.assertIn("**Met.**", criterion_a)
+        self.assertIn("Proposal 6 minus proposal 1: +0.250 (needs ≥ +0.10)", criterion_a)
+        self.assertIn(
+            "Proposal 6 minus random search: +0.260 (needs ≥ +0.10)", criterion_a
+        )
+        # Reported with no threshold.
+        self.assertIn("Backprop minus proposal 6: +0.170 (reported", criterion_a)
+
+    def test_the_iterating_verdict_is_not_met_unless_both_gaps_hold(self):
+        cases = {
+            "gain below the margin": dict(rlm_k6_b25=[steps(0.75, 0.80)] * 3),
+            "lead below the margin": dict(random_k6_b25=[steps(0.50, 0.75)] * 3),
+            "random search ahead": dict(random_k6_b25=[steps(0.50, 0.85)] * 3),
+            "no gain": dict(rlm_k6_b25=[steps(0.80, 0.80)] * 3),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                text = self._report(**{**ITERATING_RUNS, **change})
+                criterion_a = text.split("### Criterion A")[1].split("### Criterion B")[0]
+
+                self.assertIn("**Not met**", criterion_a)
+                self.assertNotIn("**Met.**", criterion_a)
+
+    def test_the_iterating_gain_is_over_the_first_proposal_of_the_same_runs(self):
+        # Seeds that start from 0.4, 0.6 and 0.8 and end 0.2 higher: the gain is 0.2,
+        # whatever the other conditions do.
+        runs = dict(
+            ITERATING_RUNS,
+            rlm_k6_b25=[steps(0.4, 0.6), steps(0.6, 0.8), steps(0.8, 1.0)],
+        )
+
+        text = self._report(**CRITERION_RUNS, **runs)
+
+        self.assertIn("Proposal 6 minus proposal 1: +0.200", text)
+
+    def test_the_iterating_gaps_of_exactly_the_margin_are_met_for_float32_accuracies(
+        self,
+    ):
+        # `evaluate` returns the accuracy cast to float32, like 0.5130000114440918.
+        def seeds(first, last):
+            proposals = [{"test_accuracy": float(np.float32(a))} for a in (first, last)]
+            run = {
+                "test_accuracy": proposals[-1]["test_accuracy"],
+                "proposals": proposals,
+            }
+            return [{"seed": seed, **run} for seed in range(3)]
+
+        not_met = [
+            k
+            for k in range(400, 900)
+            if "**Met.**"
+            not in report.iterating_verdict(
+                {
+                    "rlm_k6_b25": seeds((k - 100) / 1000, k / 1000),
+                    "random_k6_b25": seeds(0.0, (k - 100) / 1000),
+                }
+            )
+        ]
+
+        self.assertEqual(not_met, [])
+
+    def test_the_iterating_verdict_needs_three_seeds_of_both_conditions(self):
+        for name, change in {
+            "two seeds": dict(rlm_k6_b25=[steps(0.55, 0.80)] * 2),
+            "no random search": dict(random_k6_b25=[]),
+        }.items():
+            with self.subTest(name):
+                text = self._report(**{**ITERATING_RUNS, **change})
+                criterion_a = text.split("### Criterion A")[1].split("### Criterion B")[0]
+
+                self.assertIn("**Not decidable**", criterion_a)
+                self.assertNotIn("**Met.**", criterion_a)
+
+    def test_the_iterating_distance_to_backprop_is_left_out_without_backprop(self):
+        runs = {k: v for k, v in ITERATING_RUNS.items() if k != "backprop"}
+
+        text = self._report(**runs)
+
+        self.assertIn("**Met.**", text.split("### Criterion A")[1])
+        self.assertNotIn("Backprop minus", text)
+
+    def test_the_solving_verdict_is_met_when_the_agent_grows_and_clears_backprop(self):
+        text = self._report(**SOLVING_RUNS)
+        criterion_b = text.split("### Criterion B")[1]
+
+        self.assertIn(report.SOLVING_CRITERION, criterion_b)
+        self.assertIn("**Met.**", criterion_b)
+        self.assertIn("Grew in 3 of 3 seeds (needs ≥ 2)", criterion_b)
+        self.assertIn("Proposal 6 minus backprop: +0.320 (needs ≥ +0.10)", criterion_b)
+        self.assertIn("Proposal 6 minus random search: +0.370 (needs > 0)", criterion_b)
+
+    def test_the_solving_verdict_is_met_when_the_agent_grows_in_exactly_two_seeds(self):
+        text = self._report(parameters=(22, 7, 22), **SOLVING_RUNS)
+
+        criterion_b = text.split("### Criterion B")[1]
+
+        self.assertIn("**Met.**", criterion_b)
+        self.assertIn("Grew in 2 of 3 seeds", criterion_b)
+
+    def test_the_solving_verdict_is_not_met_unless_all_three_clauses_hold(self):
+        cases = {
+            "grew in one seed only": dict(parameters=(22, 7, 7)),
+            "gap to backprop below the margin": dict(
+                rlm_h1_k6_b25=[steps(0.60, 0.72)] * 3
+            ),
+            "random search ahead": dict(random_h1_k6_b25=[steps(0.55, 0.97)] * 3),
+            "tie with random search": dict(random_h1_k6_b25=[steps(0.55, 0.95)] * 3),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                text = self._report(**{**SOLVING_RUNS, **change})
+                criterion_b = text.split("### Criterion B")[1]
+
+                self.assertIn("**Not met**", criterion_b)
+                self.assertNotIn("**Met.**", criterion_b)
+
+    def test_a_solving_gap_to_backprop_of_exactly_the_margin_is_met(self):
+        # 0.73 - 0.63 is 0.0999... in floating point.
+        runs = dict(SOLVING_RUNS, rlm_h1_k6_b25=[steps(0.60, 0.73)] * 3)
+
+        text = self._report(**runs)
+
+        self.assertIn("**Met.**", text.split("### Criterion B")[1])
+
+    def test_the_solving_verdict_needs_three_seeds_of_each_condition(self):
+        runs = {**SOLVING_RUNS, "backprop_h1": [0.63]}
+
+        criterion_b = self._report(**runs).split("### Criterion B")[1]
+
+        self.assertIn("**Not decidable**", criterion_b)
+        self.assertIn("Backprop, 1 hidden unit has 1", criterion_b)
+
+    def test_whether_the_mean_reaches_90_is_reported_apart_with_no_verdict(self):
+        cases = {
+            "above": (steps(0.60, 0.95), "0.950, at least 0.90"),
+            "exactly": (steps(0.60, 0.90), "0.900, at least 0.90"),
+            "below": (steps(0.60, 0.80), "0.800, below 0.90"),
+        }
+        for name, (accuracies, fact) in cases.items():
+            with self.subTest(name):
+                runs = dict(SOLVING_RUNS, rlm_h1_k6_b25=[accuracies] * 3)
+
+                criterion_b = self._report(**runs).split("### Criterion B")[1]
+
+                self.assertIn(
+                    f"Reported apart, with no verdict: the mean is {fact}", criterion_b
+                )
+                # Met in all three: it clears backprop by 0.17 or more and grows.
+                self.assertIn("**Met.**", criterion_b)
+
+    def test_the_proposals_section_shows_the_mean_after_each_proposal_and_its_plot(self):
+        results = self._results(**{**ITERATING_RUNS, **SOLVING_RUNS})
+
+        text = self._report(results)
+
+        self.assertIn(
+            "| LM, budget 25, 6 proposals | 0.550 | 0.600 | 0.650 | 0.700 | 0.750 | 0.800 |",
+            text,
+        )
+        self.assertIn(
+            "| Random search, 1 hidden unit, budget 25, 6 proposals | 0.550 |", text
+        )
+        self.assertIn("![Test accuracy by number of proposals](proposals.png)", text)
+        self.assertGreater((results / "proposals.png").stat().st_size, 0)
+
+    def test_the_runs_with_proposals_count_in_the_tables_and_not_in_the_old_verdicts(
+        self,
+    ):
+        # Runs of 6 proposals far above budget 25 would move the registered verdict.
+        runs = {**CRITERION_RUNS, **ITERATING_RUNS, **GROWTH_RUNS, **SOLVING_RUNS}
+
+        text = self._report(**runs)
+
+        self.assertIn("| LM, budget 25, 6 proposals | 3 | 0.800 ± 0.000 |", text)
+        self.assertIn(
+            "| Random search, budget 25, 6 proposals | 3 | 0.540 ± 0.000 |", text
+        )
+        self.assertIn(
+            "| LM, 1 hidden unit, budget 25, 6 proposals | s0 | 4, 2 | 7 → 22 |", text
+        )
+        self.assertIn("| LM, budget 25, 6 proposals | s2 | 0.0123 | 12,345 | 30 |", text)
+        before = text.split("## Proposals")[0]
+        self.assertIn("Budget 25 minus budget 0: +0.300", before)
+        self.assertIn("Budget 25 minus random search 25: +0.200", before)
+        self.assertIn("Budget 25 minus backprop: +0.170", before)
+
+    def test_the_proposals_section_is_left_out_without_runs_with_proposals(self):
+        results = self._results(**CRITERION_RUNS)
+
+        text = self._report(results)
+
+        self.assertNotIn("## Proposals", text)
+        self.assertFalse((results / "proposals.png").exists())
+
+    def test_a_trajectory_of_several_proposals_is_reviewed_by_proposal(self):
+        results = self._results(**ITERATING_RUNS)
+        (results / "trajectories").mkdir()
+        proposals = [
+            [assistant(tool_call("net.fit(x, y)"))],
+            [],  # the agent raised
+            [assistant(tool_call("w = np.zeros(8)"), tool_call("grad = 1"))],
+        ]
+        (results / "trajectories" / "rlm_k6_b25_s0.json").write_text(
+            json.dumps(proposals)
+        )
+
+        review = self._report(results).split("## Snippets flagged for manual review")[1]
+
+        self.assertIn(
+            "### rlm_k6_b25_s0, proposal 1\n\nSnippets run: 1. Flagged: 1.", review
+        )
+        self.assertIn(
+            "### rlm_k6_b25_s0, proposal 2\n\nSnippets run: 0. Flagged: 0.", review
+        )
+        self.assertIn(
+            "### rlm_k6_b25_s0, proposal 3\n\nSnippets run: 2. Flagged: 1.", review
+        )
+        self.assertIn("net.fit(x, y)", review)

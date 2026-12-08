@@ -1,14 +1,17 @@
-"""Turn every result file into `results/summary.md` and two plots.
+"""Turn every result file into `results/summary.md` and three plots.
 
     python report.py
 
 `summary.md` holds the test accuracy per condition, the cost per LM run, the verdict on
 the registered success criterion, the size of the networks the LM runs kept, the verdict
-on the growth criterion and the code snippets of the trajectories flagged for manual
-review. `accuracy.png` and `cost.png` are written next to it. A condition without a
-result file is left out; the registered verdict needs LM budgets 0 and 25 and random
-search 25, and the growth verdict needs the LM at budget 25, random search 25 and
-backprop on the 1-hidden-unit start.
+on the growth criterion, the runs with several proposals and the verdicts on their two
+criteria, and the code snippets of the trajectories flagged for manual review.
+`accuracy.png`, `cost.png` and `proposals.png` are written next to it. A condition
+without a result file is left out; the registered verdict needs LM budgets 0 and 25 and
+random search 25, and the growth verdict needs the LM at budget 25, random search 25 and
+backprop on the 1-hidden-unit start. Criterion A of the proposals needs the LM and random
+search with 6 proposals on the default start, and criterion B the same on the
+1-hidden-unit start, with backprop there.
 """
 
 import json
@@ -36,6 +39,11 @@ CONDITIONS = {
     "rlm_h1_b25": "LM, 1 hidden unit, budget 25",
     "random_h1_b25": "Random search, 1 hidden unit, budget 25",
     "backprop_h1": "Backprop, 1 hidden unit",
+    # Several proposals in one `fit`, each from the best network so far.
+    "rlm_k6_b25": "LM, budget 25, 6 proposals",
+    "random_k6_b25": "Random search, budget 25, 6 proposals",
+    "rlm_h1_k6_b25": "LM, 1 hidden unit, budget 25, 6 proposals",
+    "random_h1_k6_b25": "Random search, 1 hidden unit, budget 25, 6 proposals",
     # The capacity of the start: backprop at the widths between it and the default.
     "backprop_h2": "Backprop, 2 hidden units",
     "backprop_h3": "Backprop, 3 hidden units",
@@ -54,6 +62,26 @@ GROWTH_CRITERION = (
     f"the start in at least {GREW} of {SEEDS} seeds, and its mean test accuracy is "
     f"≥ the mean of backprop + {MARGIN:.2f} and > random search 25, {SEEDS} seeds each"
 )
+PROPOSALS = 6  # per run of the criteria below
+SOLVED = 0.90  # accuracy that criterion B reports on, with no verdict on it
+# Criterion A: iterating improves the network of the default start. Criterion B: the
+# proposals grow a start too small to solve the task, until it solves it.
+ITERATING_CRITERION = (
+    f"on the default start, the mean test accuracy after proposal {PROPOSALS} is ≥ the "
+    f"mean after proposal 1 of the same runs + {MARGIN:.2f} and ≥ random search "
+    f"({PROPOSALS} proposals of 25) + {MARGIN:.2f}, {SEEDS} seeds each"
+)
+SOLVING_CRITERION = (
+    f"on the 1-hidden-unit start, the kept network after proposal {PROPOSALS} has more "
+    f"parameters than the start in at least {GREW} of {SEEDS} seeds, and its mean test "
+    f"accuracy is ≥ the mean of backprop + {MARGIN:.2f} and > random search "
+    f"({PROPOSALS} proposals of 25), {SEEDS} seeds each"
+)
+# Per start: the LM, random search, backprop.
+STARTS = {
+    "8 hidden units": ("rlm_k6_b25", "random_k6_b25", "backprop"),
+    "1 hidden unit": ("rlm_h1_k6_b25", "random_h1_k6_b25", "backprop_h1"),
+}
 FLAGGED = ("grad", "lstsq", "optimize", "fit(", "epoch")  # in a snippet, any case
 
 
@@ -158,19 +186,24 @@ def size_table(runs):
     return table(header, rows) if rows else None
 
 
-def growth_verdict(runs):
-    """The text of the verdict on the growth criterion."""
-    needed = ("rlm_h1_b25", "random_h1_b25", "backprop_h1")
+def growth_verdict(
+    runs,
+    keys=("rlm_h1_b25", "random_h1_b25"),
+    labels=("Budget 25", "random search 25"),
+):
+    """The text of the verdict on a growth criterion: the LM and random search `keys`,
+    backprop on the 1-hidden-unit start."""
+    needed = (*keys, "backprop_h1")
     if (text := undecided(runs, needed)) is not None:
         return text
     lm, random, backprop = (mean(r["test_accuracy"] for r in runs[key]) for key in needed)
-    grew = sum(r["parameters"] > r["start_parameters"] for r in runs["rlm_h1_b25"])
+    grew = sum(r["parameters"] > r["start_parameters"] for r in runs[keys[0]])
     met = grew >= GREW and round(lm - backprop, 6) >= MARGIN and round(lm - random, 6) > 0
     return (
         f"{outcome(met)}\n\n"
         f"- Grew in {grew} of {SEEDS} seeds (needs ≥ {GREW})\n"
-        f"- Budget 25 minus backprop: {lm - backprop:+.3f} (needs ≥ +{MARGIN:.2f})\n"
-        f"- Budget 25 minus random search 25: {lm - random:+.3f} (needs > 0)"
+        f"- {labels[0]} minus backprop: {lm - backprop:+.3f} (needs ≥ +{MARGIN:.2f})\n"
+        f"- {labels[0]} minus {labels[1]}: {lm - random:+.3f} (needs > 0)"
     )
 
 
@@ -183,6 +216,87 @@ def growth_sections(runs):
         criterion = f"Criterion: {GROWTH_CRITERION}."
         sections.append(f"## Growth verdict\n\n{criterion}\n\n{growth_verdict(runs)}")
     return "".join(f"{section}\n\n" for section in sections)
+
+
+def proposal_means(group):
+    """The mean test accuracy after each proposal, over the runs of a condition."""
+    return [
+        mean(r["proposals"][i]["test_accuracy"] for r in group) for i in range(PROPOSALS)
+    ]
+
+
+def iterating_verdict(runs):
+    """The text of the verdict on criterion A."""
+    needed = ("rlm_k6_b25", "random_k6_b25")
+    if (text := undecided(runs, needed)) is not None:
+        return text
+    group = runs["rlm_k6_b25"]
+    first = mean(r["proposals"][0]["test_accuracy"] for r in group)
+    last, random = (mean(r["test_accuracy"] for r in runs[key]) for key in needed)
+    met = round(last - first, 6) >= MARGIN and round(last - random, 6) >= MARGIN
+    lines = [
+        f"- Proposal {PROPOSALS} minus proposal 1: {last - first:+.3f} "
+        f"(needs ≥ +{MARGIN:.2f})",
+        f"- Proposal {PROPOSALS} minus random search: {last - random:+.3f} "
+        f"(needs ≥ +{MARGIN:.2f})",
+    ]
+    if undecided(runs, ("backprop",)) is None:
+        backprop = mean(r["test_accuracy"] for r in runs["backprop"])
+        lines.append(
+            f"- Backprop minus proposal {PROPOSALS}: {backprop - last:+.3f} "
+            "(reported, no threshold)"
+        )
+    return f"{outcome(met)}\n\n" + "\n".join(lines)
+
+
+def solving_verdict(runs):
+    """The text of the verdict on criterion B, and whether its mean reaches `SOLVED`."""
+    key = "rlm_h1_k6_b25"
+    text = growth_verdict(
+        runs, (key, "random_h1_k6_b25"), (f"Proposal {PROPOSALS}", "random search")
+    )
+    if undecided(runs, (key,)) is not None:
+        return text
+    lm = mean(r["test_accuracy"] for r in runs[key])
+    reach = "at least" if round(lm, 6) >= SOLVED else "below"
+    return (
+        f"{text}\n\n"
+        f"Reported apart, with no verdict: the mean is {lm:.3f}, {reach} {SOLVED:.2f}."
+    )
+
+
+def proposal_sections(runs):
+    """The section of the runs with several proposals, or nothing when there are none."""
+    if not any(key in runs for keys in STARTS.values() for key in keys[:2]):
+        return ""
+    rows = [
+        [CONDITIONS[key], *(f"{m:.3f}" for m in proposal_means(runs[key]))]
+        for keys in STARTS.values()
+        for key in keys[:2]
+        if key in runs
+    ]
+    header = ["Condition", *(str(n) for n in range(1, PROPOSALS + 1))]
+    return f"""## Proposals
+
+Mean test accuracy after each proposal, over the seeds of the condition.
+
+{table(header, rows)}
+
+![Test accuracy by number of proposals](proposals.png)
+
+### Criterion A: iterating, from the default start
+
+Criterion: {ITERATING_CRITERION}.
+
+{iterating_verdict(runs)}
+
+### Criterion B: growing, from the 1-hidden-unit start
+
+Criterion: {SOLVING_CRITERION}.
+
+{solving_verdict(runs)}
+
+"""
 
 
 def snippets(trajectory):
@@ -199,18 +313,27 @@ def snippets(trajectory):
 
 
 def review_section(trajectories):
-    """The snippets containing a word of `FLAGGED`, for each trajectory file."""
+    """The snippets containing a word of `FLAGGED`, for each trajectory, or for each
+    proposal of a file that holds one trajectory per proposal."""
     parts = []
     for path in sorted(trajectories):
-        codes = list(snippets(json.loads(path.read_text())))
-        found = [(code, [w for w in FLAGGED if w in code.lower()]) for code in codes]
-        flagged = [(n, code, words) for n, (code, words) in enumerate(found, 1) if words]
-        parts.append(
-            f"### {path.stem}\n\nSnippets run: {len(codes)}. Flagged: {len(flagged)}."
-        )
-        for n, code, words in flagged:
-            matches = ", ".join(f"`{word}`" for word in words)
-            parts.append(f"Snippet {n} contains {matches}:\n\n```python\n{code}\n```")
+        loaded = json.loads(path.read_text())
+        if loaded and isinstance(loaded[0], list):
+            named = [(f"{path.stem}, proposal {n}", t) for n, t in enumerate(loaded, 1)]
+        else:
+            named = [(path.stem, loaded)]
+        for title, trajectory in named:
+            codes = list(snippets(trajectory))
+            found = [(code, [w for w in FLAGGED if w in code.lower()]) for code in codes]
+            flagged = [
+                (n, code, words) for n, (code, words) in enumerate(found, 1) if words
+            ]
+            parts.append(
+                f"### {title}\n\nSnippets run: {len(codes)}. Flagged: {len(flagged)}."
+            )
+            for n, code, words in flagged:
+                matches = ", ".join(f"`{word}`" for word in words)
+                parts.append(f"Snippet {n} contains {matches}:\n\n```python\n{code}\n```")
     return "\n\n".join(parts) or "No trajectory."
 
 
@@ -238,7 +361,7 @@ Criterion: {CRITERION}.
 
 {verdict(runs)}
 
-{growth_sections(runs)}## Snippets flagged for manual review
+{growth_sections(runs)}{proposal_sections(runs)}## Snippets flagged for manual review
 
 Snippets that contain {flagged}, in any case.
 
@@ -301,12 +424,54 @@ def plot_cost(runs, path):
     save(fig, path)
 
 
+def plot_proposals(runs, path):
+    """The test accuracy after each proposal, one panel per start: the mean of the LM and
+    of random search as lines, each seed of the LM faint, and backprop as a flat line."""
+    fig, axes = plt.subplots(1, len(STARTS), figsize=(10, 4.5), sharey=True)
+    steps = range(1, PROPOSALS + 1)
+    for ax, (start, keys) in zip(axes, STARTS.items()):
+        ax.set(title=f"{start} at the start", xlabel="Proposals")
+        ax.grid(color="#e5e5e5")
+        ax.set_axisbelow(True)
+        ax.spines[["top", "right"]].set_visible(False)
+        for key in keys[:2]:
+            if key not in runs:
+                continue
+            color = COLORS[key.split("_")[0]]
+            for run in runs[key]:
+                seed = [p["test_accuracy"] for p in run["proposals"]]
+                ax.plot(steps, seed, color=color, alpha=0.25)
+            ax.plot(
+                steps, proposal_means(runs[key]), color=color, marker="o", linewidth=2
+            )
+        if keys[2] in runs:
+            level = mean(r["test_accuracy"] for r in runs[keys[2]])
+            ax.axhline(level, color=COLORS["backprop"], linestyle="--", linewidth=2)
+        ax.set_xticks(steps)
+    axes[0].set_ylabel("Test accuracy")
+    axes[0].set_ylim(0, 1)
+    labels = {
+        "rlm": "LM",
+        "random": "Random search",
+        "backprop": "Backprop",
+    }
+    handles = [
+        plt.Line2D([], [], color=COLORS[family], linewidth=2, label=label)
+        for family, label in labels.items()
+    ]
+    fig.legend(handles=handles, loc="lower center", ncol=3, frameon=False)
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    save(fig, path)
+
+
 def main(results=RESULTS):
     runs = load_runs(results)
     if not runs:
         raise SystemExit(f"No result file in {results}.")
     plot_accuracy(runs, results / "accuracy.png")
     plot_cost(runs, results / "cost.png")
+    if any(key in runs for keys in STARTS.values() for key in keys[:2]):
+        plot_proposals(runs, results / "proposals.png")
     path = results / "summary.md"
     path.write_text(summary(runs, (results / "trajectories").glob("*.json")))
     print(f"-> {path}")

@@ -1,7 +1,7 @@
 """The LM condition: a `RecursiveLanguageModelAgent` writes the weights.
 
     python run_rlm.py --budget {0,10,25,50} --seed N --model <provider>/<id>
-        --projected-cost USD [--cap-usd USD] [--hidden UNITS]
+        --projected-cost USD [--cap-usd USD] [--hidden UNITS] [--proposals K]
 
 It reads the API key from the variable `API_KEY_VARIABLES` names for the model's
 provider, and refuses to start when the money spent so far plus `--projected-cost`
@@ -12,6 +12,11 @@ plus the 1.90 dollars outside both. The result goes to
 `results/trajectories/rlm_b<budget>_s<seed>.json`, and a run refuses to overwrite either.
 A start with `--hidden` other than the default 8 units writes
 `rlm_h<units>_b<budget>_s<seed>.json` instead.
+
+With `--proposals K` above 1, the optimizer makes K proposals in one `fit`, each from the
+best network so far, and the budget is that of each proposal. The result then holds a
+`proposals` list, the file name carries `_k<K>` (`rlm_k6_b25_s0.json`), and the
+trajectory file holds the list of the K trajectories.
 """
 
 import argparse
@@ -88,9 +93,16 @@ def write_json(path, data):
 
 
 async def main(
-    budget, seed, model, projected_cost, cap_usd, results=RESULTS, hidden=task.HIDDEN
+    budget,
+    seed,
+    model,
+    projected_cost,
+    cap_usd,
+    results=RESULTS,
+    hidden=task.HIDDEN,
+    proposals=1,
 ):
-    path = results / f"rlm{task.variant(hidden)}_b{budget}_s{seed}.json"
+    path = results / f"rlm{task.variant(hidden, proposals)}_b{budget}_s{seed}.json"
     check_api_key(model)
     check_cap(results, projected_cost, cap_usd)
     # Overwriting a result would drop its cost from the cap, and a trajectory is the only
@@ -106,9 +118,12 @@ async def main(
         max_evaluations=budget,
         max_iterations=task.MAX_ITERATIONS,
         timeout=task.TIMEOUT,
+        population_size=1,  # each proposal starts from the best network so far
     )
     started = time.perf_counter()
-    accuracy, size = await task.run(optimizer, seed, hidden)
+    accuracy, size, records, trajectories = await task.run(
+        optimizer, seed, hidden, proposals
+    )
     language_model = optimizer.language_model
     # `LanguageModel` swallows a failed call, so a bad key would still train and write.
     if not language_model.cumulated_calls:
@@ -127,8 +142,11 @@ async def main(
         "cost": language_model.cumulated_cost,  # US dollars
         "model": model,
     }
-    # `None` when the agent call raised: the file still holds a list of messages.
-    write_json(results / "trajectories" / path.name, optimizer.last_trajectory or [])
+    if proposals > 1:
+        result["proposals"] = records
+    # A proposal whose agent call raised has no messages: the file still holds lists.
+    trajectory = trajectories if proposals > 1 else trajectories[0]
+    write_json(results / "trajectories" / path.name, trajectory)
     write_json(path, result)
     print(f"test accuracy {accuracy:.3f}, cost ${result['cost']:.4f} -> {path}")
 
@@ -145,6 +163,14 @@ def parse_args(argv=None):
         help="a litellm id: `openrouter/...`, `anthropic/...` or `openai/...`",
     )
     parser.add_argument("--hidden", type=int, default=task.HIDDEN, help="start units")
+    parser.add_argument(
+        "--proposals",
+        type=int,
+        default=1,
+        choices=range(1, 11),
+        metavar="K",
+        help="proposals in one run, from 1 to 10",
+    )
     parser.add_argument("--projected-cost", type=float, required=True, help="USD per run")
     parser.add_argument("--cap-usd", type=float, default=CAP_USD)
     return parser.parse_args(argv)
@@ -160,5 +186,6 @@ if __name__ == "__main__":
             args.projected_cost,
             args.cap_usd,
             hidden=args.hidden,
+            proposals=args.proposals,
         )
     )

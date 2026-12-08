@@ -15,6 +15,8 @@
 | LM, 1 hidden unit, budget 25 | 3 | 0.656 ± 0.054 | s0 0.718, s1 0.626, s2 0.624 |
 | Random search, 1 hidden unit, budget 25 | 3 | 0.583 ± 0.053 | s0 0.522, s1 0.610, s2 0.616 |
 | Backprop, 1 hidden unit | 3 | 0.617 ± 0.002 | s0 0.618, s1 0.617, s2 0.615 |
+| Random search, budget 25, 6 proposals | 3 | 0.737 ± 0.049 | s0 0.712, s1 0.793, s2 0.705 |
+| Random search, 1 hidden unit, budget 25, 6 proposals | 3 | 0.583 ± 0.053 | s0 0.522, s1 0.610, s2 0.616 |
 | Backprop, 2 hidden units | 3 | 0.757 ± 0.005 | s0 0.756, s1 0.752, s2 0.762 |
 | Backprop, 3 hidden units | 3 | 0.935 ± 0.018 | s0 0.938, s1 0.952, s2 0.916 |
 | Backprop, 4 hidden units | 3 | 0.958 ± 0.001 | s0 0.959, s1 0.957, s2 0.959 |
@@ -67,6 +69,12 @@ Criterion: mean test accuracy of budget 25 ≥ budget 0 + 0.10 and > random sear
 | Random search, 1 hidden unit, budget 25 | s0 | 1, 2 | 7 → 7 |
 | Random search, 1 hidden unit, budget 25 | s1 | 1, 2 | 7 → 7 |
 | Random search, 1 hidden unit, budget 25 | s2 | 1, 2 | 7 → 7 |
+| Random search, budget 25, 6 proposals | s0 | 8, 2 | 42 → 42 |
+| Random search, budget 25, 6 proposals | s1 | 8, 2 | 42 → 42 |
+| Random search, budget 25, 6 proposals | s2 | 8, 2 | 42 → 42 |
+| Random search, 1 hidden unit, budget 25, 6 proposals | s0 | 1, 2 | 7 → 7 |
+| Random search, 1 hidden unit, budget 25, 6 proposals | s1 | 1, 2 | 7 → 7 |
+| Random search, 1 hidden unit, budget 25, 6 proposals | s2 | 1, 2 | 7 → 7 |
 
 ## Growth verdict
 
@@ -77,6 +85,29 @@ Criterion: on the 1-hidden-unit start, the kept network of budget 25 has more pa
 - Grew in 2 of 3 seeds (needs ≥ 2)
 - Budget 25 minus backprop: +0.039 (needs ≥ +0.10)
 - Budget 25 minus random search 25: +0.073 (needs > 0)
+
+## Proposals
+
+Mean test accuracy after each proposal, over the seeds of the condition.
+
+| Condition | 1 | 2 | 3 | 4 | 5 | 6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Random search, budget 25, 6 proposals | 0.537 | 0.606 | 0.646 | 0.676 | 0.720 | 0.737 |
+| Random search, 1 hidden unit, budget 25, 6 proposals | 0.583 | 0.583 | 0.583 | 0.583 | 0.583 | 0.583 |
+
+![Test accuracy by number of proposals](proposals.png)
+
+### Criterion A: iterating, from the default start
+
+Criterion: on the default start, the mean test accuracy after proposal 6 is ≥ the mean after proposal 1 of the same runs + 0.10 and ≥ random search (6 proposals of 25) + 0.10, 3 seeds each.
+
+**Not decidable**: every condition needs 3 seeds, but LM, budget 25, 6 proposals has 0.
+
+### Criterion B: growing, from the 1-hidden-unit start
+
+Criterion: on the 1-hidden-unit start, the kept network after proposal 6 has more parameters than the start in at least 2 of 3 seeds, and its mean test accuracy is ≥ the mean of backprop + 0.10 and > random search (6 proposals of 25), 3 seeds each.
+
+**Not decidable**: every condition needs 3 seeds, but LM, 1 hidden unit, budget 25, 6 proposals has 0.
 
 ## Snippets flagged for manual review
 
