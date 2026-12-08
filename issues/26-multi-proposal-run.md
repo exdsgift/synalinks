@@ -4,7 +4,7 @@
 
 **Type:** grilling (HITL), with `mattpocock-skills:grilling` and `mattpocock-skills:domain-modeling`.
 
-**Status:** implemented in exdsgift/synalinks#7 (reviewed by the master, 2026-12-08); the LM runs (about $8) wait for the user's go-ahead
+**Status:** implemented in exdsgift/synalinks#7, merged into `feat/neural-network` as `28816a1a` (2026-12-08); the 6 LM runs (`openai/gpt-5.5`, about $8, about 85 min one after the other) wait for the user's go-ahead
 
 ## Facts (read from the code on `feat/neural-network`, 2026-12-08)
 
