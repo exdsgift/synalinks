@@ -223,13 +223,31 @@ def _is_count(value):
 class WeightSpaceProgrammer(Optimizer):
     """Writes the weights of the `NeuralNetwork` modules of a program.
 
-    At each proposal, `_search` chooses a candidate network among the ones it
-    proposes through `_propose` and scores through `_evaluate`. The optimizer
-    validates every candidate, spends a budget of `max_evaluations` program runs
-    on the training batch only, restores the variable after every run, and assigns
-    the chosen candidate. `_search` runs a `RecursiveLanguageModelAgent` that
-    calls `propose`, `evaluate` and `submit` from a new sandbox; it sees the
-    network and its fields, never a data row or a label.
+    At each proposal, a `RecursiveLanguageModelAgent` works in a new sandbox,
+    where it sees the network and its fields, never a data row or a label. It
+    calls three host tools: `propose` checks a candidate network and stores it,
+    `evaluate` scores a stored candidate with one program run on the training
+    batch, within a budget of `max_evaluations`, and `submit` names the
+    candidate to keep. The optimizer restores the variable after every run and
+    assigns the chosen candidate.
+
+    Example:
+
+    ```python
+    import synalinks
+
+    async def main():
+        # ... a program with a `NeuralNetwork` module
+
+        program.compile(
+            reward=synalinks.rewards.ExactMatch(),
+            optimizer=synalinks.optimizers.WeightSpaceProgrammer(
+                language_model="openai/gpt-5.5",
+                max_evaluations=25,
+            ),
+        )
+        history = await program.fit(x=x_train, y=y_train)
+    ```
 
     Args:
         language_model (LanguageModel | str): The language model of the search.
