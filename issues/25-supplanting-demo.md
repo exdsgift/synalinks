@@ -4,7 +4,7 @@
 
 **Type:** grilling (HITL), with `mattpocock-skills:grilling` and `mattpocock-skills:domain-modeling`.
 
-**Status:** runs done, in review (2026-12-07)
+**Status:** done (2026-12-08): exdsgift/synalinks#5 merged into `feat/neural-network`, root README section in `53c990b8`
 
 ## Answer so far
 
