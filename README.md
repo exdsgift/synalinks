@@ -3,6 +3,25 @@
 This fork is a submission to the
 [Synalinks Weight Space Programming Hackathon](https://github.com/SynaLinks/synalinks/issues/390).
 
+**In short.** Accuracies are on held-out test rows, as means over 3 seeds, with the LM on
+`openai/gpt-5.5`. Each success criterion was committed before its runs.
+- **The evaluations help.** On a task whose fields mean nothing, 25 evaluations take the
+  agent from 0.504, chance level, to 0.717. Random search with the same 25 stays at 0.537.
+- **Several proposals grow a network until it solves the task.** With 6 proposals in one
+  `fit`, the default start goes from 0.725 to 0.894, and 2 of 3 seeds end at 0.983 and
+  0.976, above backprop's 0.970. From a start too small for the task, the agent grew the
+  network in 3 of 3 seeds, to 0.897, where backprop stays at 0.617.
+- **The network it writes can be read.** The agent draws a polygon around the inner
+  ring: each ReLU unit is one side, and growing the network adds sides.
+- **A network can replace a `Decision`.** On a medical dataset, a network written from
+  the descriptions of the fields and 64 labelled rows reaches 0.905, against 0.945 for
+  one run of the `Decision`. Each prediction then costs nothing and takes milliseconds
+  instead of 7.5 s, and with so few rows the network beats backprop.
+- **The limits.** Backprop is still ahead on average on the default start, 2 of the 6
+  runs with 6 proposals stalled, at 0.724 and 0.739, and on the medical dataset the
+  evaluations did not help: the descriptions of the fields did the work.
+- **Synalinks itself gained four fixes** found along the way, all merged upstream.
+
 **The approach.** A language model writes the weights of a neural network by hand.
 - `NeuralNetwork` is a Synalinks module that holds a Keras network as a trainable
   variable. Its architecture is checked against a fixed list of layers and a parameter
