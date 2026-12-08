@@ -25,7 +25,9 @@ This fork is a submission to the
 **The approach.** A language model writes the weights of a neural network by hand.
 - `NeuralNetwork` is a Synalinks module that holds a Keras network as a trainable
   variable. Its architecture is checked against a fixed list of layers and a parameter
-  limit before Keras ever sees it.
+  limit before Keras ever sees it. Its inputs are numeric fields: a text task such as
+  GSM8K would first need an adapter from text to features, one of the open problems of
+  issue #390.
 - `WeightSpaceProgrammer` is an optimizer that hands that variable to a
   `RecursiveLanguageModelAgent`. In a sandbox, the agent proposes whole networks,
   scores some of them with a limited budget of evaluations, and submits one. It never
@@ -37,6 +39,27 @@ Two experiments test it:
   grow a network until it solves the task;
 - **the `Decision` experiment** asks whether a network the agent writes can replace an
   LM-driven `Decision` in a program, on a real dataset whose fields mean something.
+
+**Try it without a language model.** The sandbox needs Linux with FUSE, and on an Intel
+Mac `uv sync` fails because `pylance`, a dependency of Synalinks, has no wheel for it.
+The simplest path is a container, from the repository root. The install takes about 6
+minutes:
+
+```bash
+docker run --rm -it --privileged -v "$PWD":/work -w /work -v wsp-venv:/opt/venv -e UV_PROJECT_ENVIRONMENT=/opt/venv python:3.13 bash -c 'apt-get update && apt-get install -y fuse3 && pip install uv && uv sync --extra neural && export PATH=/opt/venv/bin:$PATH && exec bash'
+```
+
+In the container, these check the code and the committed results, with no key:
+
+```bash
+pytest synalinks/src/modules/neural_networks/ synalinks/src/optimizers/weight_space_programmer_test.py  # about 7 min
+cd examples/weight_space_programming && pytest && python report.py  # about 12 min
+```
+
+`report.py` rebuilds `results/summary.md` and the figures from the committed results, and
+`git status` on the host then shows no change. On Linux or Apple silicon, `uv sync --extra neural`
+and `uv run` also work on the host. The `Rerun` section of each example README gives
+every other command, the language model runs included.
 
 **The rings results**, as test accuracy over 3 seeds, with the LM on `openai/gpt-5.5`:
 
@@ -103,7 +126,7 @@ runs on `openai/gpt-5.5`:
 | Backprop, N = 16 | 3 | 0.722 ± 0.138 |
 | Backprop, N = 64 | 3 | 0.887 ± 0.029 |
 | Backprop, N = 256 | 3 | 0.913 ± 0.028 |
-| Backprop, all 369 labelled rows | 3 | 0.915 ± 0.015 |
+| Backprop, N = 369, all labelled rows | 3 | 0.915 ± 0.015 |
 
 Its success criterion was also fixed before the runs, and it is **met**:
 - budget 25 is above backprop on the same rows, by +0.085 at N = 16 and +0.018 at N = 64;
@@ -138,7 +161,7 @@ pilot, the development runs and the first full set of the rings, the total is $1
 against the cap of €30 ($32.40) set for this work. Both experiments check that cap
 before each LM run.
 
-**Departures from issue #390.** Six points of the issue are done differently, on
+**Departures from issue #390.** Eight points of the issue are done differently, on
 purpose. The reasons are in the design's
 [deviations table](docs/designs/weight_space_programming.md#deviations-from-issue-390):
 
@@ -150,6 +173,8 @@ purpose. The reasons are in the design's
 | A missing weight path means "initialize this layer" | The weight paths must match the network exactly | Every weight is explicit: the agent initializes new layers itself, for example by Net2Net growth |
 | Keras as a hard dependency | The optional extra `synalinks[neural]` | Changing the keras-tuner integration was outside this work |
 | `KERAS_BACKEND` set when Synalinks is imported | Set just before the first Keras import, only if Keras is not loaded yet | Users who never build a network keep their own Keras backend |
+| `architecture` as a dict, `weights` as nested lists keyed by path, and a `description` field | `architecture` as the Keras config in a JSON string with sorted keys, `weights` as records of `path`, `shape` and flat `values`, and the description of the variable itself | The program loader fails on a variable with a dict field, and records keep every path and shape visible to the agent |
+| Keras is importable in the sandbox | Not on Apple silicon: the agent's snippets use NumPy, and the host tools build and run the network | The Apple-silicon sandbox is a microVM whose guest has a fixed list of packages without Keras |
 
 **How language models were used.**
 - **The LM the optimizer calls:** `openai/gpt-5.5` for the final runs, through litellm,

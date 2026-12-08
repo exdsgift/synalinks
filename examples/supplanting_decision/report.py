@@ -24,8 +24,8 @@ RESULTS = Path(__file__).parent / "results"
 # other file counts in no condition: `rlm_pilot_*.json` counts in the cap only.
 CONDITIONS = {
     "decision": "Decision, zero-shot",
-    "rlm_b0_n64": "WSP, budget 0, N = 64",
-    **{f"rlm_b25_n{n}": f"WSP, budget 25, N = {n}" for n in (16, 64, 256)},
+    "rlm_b0_n64": "LM, budget 0, N = 64",
+    **{f"rlm_b25_n{n}": f"LM, budget 25, N = {n}" for n in (16, 64, 256)},
     **{f"backprop_n{n}": f"Backprop, N = {n}" for n in (16, 64, 256, 369)},
 }
 COLORS = {"rlm": "#257de0", "backprop": "#00b894", "decision": "#f47230"}  # by family
@@ -278,7 +278,7 @@ def plot_crossover(runs, path):
     ax.grid(axis="y", color="#e5e5e5")
     ax.set_axisbelow(True)
     ax.spines[["top", "right"]].set_visible(False)
-    for prefix, label in (("rlm_b25", "WSP, budget 25"), ("backprop", "Backprop")):
+    for prefix, label in (("rlm_b25", "LM, budget 25"), ("backprop", "Backprop")):
         keys = [key for key in runs if key.startswith(prefix)]
         sizes = [runs[key][0]["n"] for key in keys]
         color = COLORS[prefix.split("_")[0]]
@@ -298,7 +298,7 @@ def plot_crossover(runs, path):
             [r["test_accuracy"] for r in zero],
             marker="x",
             color=COLORS["rlm"],
-            label="WSP, budget 0",
+            label="LM, budget 0",
             zorder=3,
         )
     ax.axhline(MAJORITY, color="#999999", linestyle=":", label='Always "benign"')

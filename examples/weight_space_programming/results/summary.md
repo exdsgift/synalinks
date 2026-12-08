@@ -68,6 +68,12 @@ Criterion: mean test accuracy of budget 25 ≥ budget 0 + 0.10 and > random sear
 
 | Condition | Seed | Layer widths | Parameters (start → kept) |
 | --- | --- | --- | --- |
+| Random search, budget 10 | s0 | 8, 2 | 42 → 42 |
+| Random search, budget 10 | s1 | 8, 2 | 42 → 42 |
+| Random search, budget 10 | s2 | 8, 2 | 42 → 42 |
+| Random search, budget 25 | s0 | 8, 2 | 42 → 42 |
+| Random search, budget 25 | s1 | 8, 2 | 42 → 42 |
+| Random search, budget 25 | s2 | 8, 2 | 42 → 42 |
 | Random search, budget 50 | s0 | 8, 2 | 42 → 42 |
 | Random search, budget 50 | s1 | 8, 2 | 42 → 42 |
 | Random search, budget 50 | s2 | 8, 2 | 42 → 42 |
@@ -185,7 +191,7 @@ Snippets run: 6. Flagged: 1.
 
 Snippet 6 contains `grad`:
 
-```python
+```text
 # Propose a plausible rectangular central-class classifier as backup, but submit best evaluated c45.
 # Actually we'll just submit c45 (score 0.755) to avoid risking unevaluated degradation.
 submit(result={'candidate_id':'c45'})

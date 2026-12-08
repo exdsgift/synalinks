@@ -1,7 +1,7 @@
 # Weight-Space Programming in Synalinks
 
 *   **Author:** Gabriele Durante
-*   **Status:** Reviewed (EGM review, Stages 5-9, 2026-12-06)
+*   **Status:** Reviewed on 2026-12-06
 *   **Date:** 2026-12-06
 
 --------------------------------------------------------------------------------
@@ -616,6 +616,8 @@ the user's description.
 | 4 | A missing weight path means "initialize this new layer" | Path sets must be equal | Every weight is explicit; the agent initializes new layers itself, for example by Net2Net growth |
 | 5 | Keras as a hard dependency; remove `disable_keras_backend()` | Optional extra `synalinks[neural]`; the stub is kept and detected | Alternative C; changing the keras-tuner integration is outside the four components |
 | 6 | `KERAS_BACKEND` set in `synalinks/__init__.py` at import | Set by `keras_adapter` just before its first Keras import, only if Keras is not loaded yet | Users who never build a network keep their Keras backend |
+| 7 | `architecture` as a dict, `weights` as nested lists keyed by path, a `description` field | `architecture` as a JSON string with sorted keys, `weights` as records of `path`, `shape` and `values`; the description is the variable's own | Alternatives A and B |
+| 8 | Keras is importable in the sandbox | Not in the Apple-silicon microVM sandbox; the agent uses NumPy and the host tools | The microVM guest has a fixed wheel list without Keras |
 
 ## Risks and Mitigations
 

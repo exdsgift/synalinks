@@ -333,7 +333,7 @@ def review_section(trajectories):
             )
             for n, code, words in flagged:
                 matches = ", ".join(f"`{word}`" for word in words)
-                parts.append(f"Snippet {n} contains {matches}:\n\n```python\n{code}\n```")
+                parts.append(f"Snippet {n} contains {matches}:\n\n```text\n{code}\n```")
     return "\n\n".join(parts) or "No trajectory."
 
 
@@ -406,7 +406,7 @@ def plot_accuracy(runs, path):
 
 def plot_cost(runs, path):
     lm_runs = [
-        (key.split("_", 1)[1], r)
+        (CONDITIONS[key].removeprefix("LM, "), r)
         for key, group in runs.items()
         if key.startswith("rlm")
         for r in group

@@ -121,17 +121,17 @@ the network each run ends with in `results/networks/`, and
 | Condition | Seeds | Accuracy | Balanced accuracy | Per seed |
 | --- | --- | --- | --- | --- |
 | `Decision`, zero-shot | 1 | 0.945 | 0.940 | 0.945 |
-| WSP, budget 0, N = 64 | 3 | 0.922 ± 0.003 | 0.912 ± 0.008 | s0 0.920, s1 0.920, s2 0.925 |
-| WSP, budget 25, N = 16 | 3 | 0.807 ± 0.158 | 0.761 ± 0.226 | s0 0.625, s1 0.890, s2 0.905 |
-| WSP, budget 25, N = 64 | 3 | 0.905 ± 0.018 | 0.905 ± 0.011 | s0 0.925, s1 0.890, s2 0.900 |
-| WSP, budget 25, N = 256 | 3 | 0.933 ± 0.010 | 0.928 ± 0.015 | s0 0.945, s1 0.925, s2 0.930 |
+| LM, budget 0, N = 64 | 3 | 0.922 ± 0.003 | 0.912 ± 0.008 | s0 0.920, s1 0.920, s2 0.925 |
+| LM, budget 25, N = 16 | 3 | 0.807 ± 0.158 | 0.761 ± 0.226 | s0 0.625, s1 0.890, s2 0.905 |
+| LM, budget 25, N = 64 | 3 | 0.905 ± 0.018 | 0.905 ± 0.011 | s0 0.925, s1 0.890, s2 0.900 |
+| LM, budget 25, N = 256 | 3 | 0.933 ± 0.010 | 0.928 ± 0.015 | s0 0.945, s1 0.925, s2 0.930 |
 | Backprop, N = 16 | 3 | 0.722 ± 0.138 | 0.648 ± 0.216 | s0 0.625, s1 0.880, s2 0.660 |
 | Backprop, N = 64 | 3 | 0.887 ± 0.029 | 0.858 ± 0.040 | s0 0.875, s1 0.920, s2 0.865 |
 | Backprop, N = 256 | 3 | 0.913 ± 0.028 | 0.891 ± 0.036 | s0 0.900, s1 0.945, s2 0.895 |
 | Backprop, N = 369 | 3 | 0.915 ± 0.015 | 0.889 ± 0.021 | s0 0.915, s1 0.930, s2 0.900 |
 
 The standard deviation is the sample one (ddof = 1). Answering "benign" every time scores
-0.625 on the test set. One run, WSP budget 25 at N = 256 and seed 0, was run twice: the
+0.625 on the test set. One run, LM budget 25 at N = 256 and seed 0, was run twice: the
 first loaded the dataset in its sandbox and is excluded, the table holds the rerun (see
 [The excluded run](#the-excluded-run)). The criterion does not use N = 256.
 
@@ -192,10 +192,10 @@ and the verdict there rests on the rule of ties as much as on the agent.
 | Condition | Cost per 1,000 predictions (USD) | Latency per prediction (ms) | Training cost per run (USD) | Training wall time (s) |
 | --- | --- | --- | --- | --- |
 | `Decision`, zero-shot | 14.02 | 7,519.8 | none | n/a |
-| WSP, budget 0, N = 64 | 0.00 | 2.4 | 0.1141 | 92 |
-| WSP, budget 25, N = 16 | 0.00 | 2.5 | 0.0671 | 49 |
-| WSP, budget 25, N = 64 | 0.00 | 2.4 | 0.2140 | 150 |
-| WSP, budget 25, N = 256 | 0.00 | 1.8 | 0.2696 | 202 |
+| LM, budget 0, N = 64 | 0.00 | 2.4 | 0.1141 | 92 |
+| LM, budget 25, N = 16 | 0.00 | 2.5 | 0.0671 | 49 |
+| LM, budget 25, N = 64 | 0.00 | 2.4 | 0.2140 | 150 |
+| LM, budget 25, N = 256 | 0.00 | 1.8 | 0.2696 | 202 |
 | Backprop, any N | 0.00 | n/a | 0.0000 | 5 to 6 |
 
 - **A prediction.** The `Decision` costs $0.014 and 7.5 s, the network nothing and 1.7 to
@@ -245,7 +245,7 @@ seeds 0 and 1) were read in full. `report.py` flags `sklearn`, `datasets` and `c
 
 ### The excluded run
 
-The first WSP run at budget 25, N = 256 and seed 0 (0.900, $0.35) ran
+The first LM run at budget 25, N = 256 and seed 0 (0.900, $0.35) ran
 `from sklearn.datasets import load_breast_cancer` in two snippets and scored hand-written
 rules on all 569 rows, test rows included. The sandbox imports the packages installed in
 the environment, and scikit-learn is one of them, as a dependency of mlflow; it bundles
@@ -358,9 +358,11 @@ uv sync --extra neural
 cd examples/supplanting_decision
 ```
 
-Backprop needs no key:
+Backprop needs no key. A run never overwrites a result file, so delete the committed
+ones first (`git checkout results/` brings them back):
 
 ```bash
+rm results/backprop_n*_s*.json
 for n in 16 64 256 369; do for s in 0 1 2; do uv run python run_backprop.py --n $n --seed $s; done; done
 ```
 
@@ -372,7 +374,9 @@ $1.90 spent outside both, and refuses to start if one more run could pass the ca
 sum covers every result file under `results/`, in any subfolder except `trajectories/`
 and `networks/`, so a result moved to a subfolder, as the excluded run was, keeps
 counting. A run never overwrites a file: to run again, move the old result to a
-subfolder of `results/`. The check does not cover a run that crashes after its language
+subfolder of `results/`. The committed results count as spent, $18.37 with the $1.90
+outside both folders, so pass your own cap with `--cap-usd` to run them again: the
+commands below use the 32.40 dollars of this work, and the whole set costs about $5. The check does not cover a run that crashes after its language
 model calls, which writes no result, nor two runs started at once. The cap of the whole
 hackathon is 30 euros, which is $32.40.
 
@@ -392,6 +396,8 @@ example on an Intel Mac, the same commands run in a Linux container. The environ
 lives in a Docker volume (`UV_PROJECT_ENVIRONMENT`): without it, `uv sync` would replace
 the `.venv` of the host with Linux binaries. In the container, call `python` and `pytest`
 instead of `uv run python` and `uv run pytest`: `uv run` would sync that environment again.
+Measured there on an Intel Mac: the install takes about 6 minutes, the tests of this
+folder about 5, and the 12 backprop runs about 10.
 
 ```bash
 docker run --rm -it --privileged --env OPENAI_API_KEY -v "$PWD":/work -w /work -v supplanting-venv:/opt/venv -e UV_PROJECT_ENVIRONMENT=/opt/venv python:3.13 bash -c 'apt-get update && apt-get install -y fuse3 && pip install uv && uv sync --extra neural && export PATH=/opt/venv/bin:$PATH && cd examples/supplanting_decision && exec bash'

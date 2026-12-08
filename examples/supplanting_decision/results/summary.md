@@ -5,10 +5,10 @@
 | Condition | Seeds | Accuracy | Balanced accuracy | Per seed |
 | --- | --- | --- | --- | --- |
 | Decision, zero-shot | 1 | 0.945 ± n/a | 0.940 ± n/a | 0.945 |
-| WSP, budget 0, N = 64 | 3 | 0.922 ± 0.003 | 0.912 ± 0.008 | s0 0.920, s1 0.920, s2 0.925 |
-| WSP, budget 25, N = 16 | 3 | 0.807 ± 0.158 | 0.761 ± 0.226 | s0 0.625, s1 0.890, s2 0.905 |
-| WSP, budget 25, N = 64 | 3 | 0.905 ± 0.018 | 0.905 ± 0.011 | s0 0.925, s1 0.890, s2 0.900 |
-| WSP, budget 25, N = 256 | 3 | 0.933 ± 0.010 | 0.928 ± 0.015 | s0 0.945, s1 0.925, s2 0.930 |
+| LM, budget 0, N = 64 | 3 | 0.922 ± 0.003 | 0.912 ± 0.008 | s0 0.920, s1 0.920, s2 0.925 |
+| LM, budget 25, N = 16 | 3 | 0.807 ± 0.158 | 0.761 ± 0.226 | s0 0.625, s1 0.890, s2 0.905 |
+| LM, budget 25, N = 64 | 3 | 0.905 ± 0.018 | 0.905 ± 0.011 | s0 0.925, s1 0.890, s2 0.900 |
+| LM, budget 25, N = 256 | 3 | 0.933 ± 0.010 | 0.928 ± 0.015 | s0 0.945, s1 0.925, s2 0.930 |
 | Backprop, N = 16 | 3 | 0.722 ± 0.138 | 0.648 ± 0.216 | s0 0.625, s1 0.880, s2 0.660 |
 | Backprop, N = 64 | 3 | 0.887 ± 0.029 | 0.858 ± 0.040 | s0 0.875, s1 0.920, s2 0.865 |
 | Backprop, N = 256 | 3 | 0.913 ± 0.028 | 0.891 ± 0.036 | s0 0.900, s1 0.945, s2 0.895 |
@@ -23,10 +23,10 @@ The standard deviation is the sample one (ddof = 1). The `Decision` ran once.
 | Condition | Cost per 1,000 predictions (USD) | Latency per prediction (ms) | Training cost per run (USD) | Training wall time (s) |
 | --- | --- | --- | --- | --- |
 | Decision, zero-shot | 14.02 | 7,519.8 | none | n/a |
-| WSP, budget 0, N = 64 | 0.00 | 2.4 | 0.1141 | 92 |
-| WSP, budget 25, N = 16 | 0.00 | 2.5 | 0.0671 | 49 |
-| WSP, budget 25, N = 64 | 0.00 | 2.4 | 0.2140 | 150 |
-| WSP, budget 25, N = 256 | 0.00 | 1.8 | 0.2696 | 202 |
+| LM, budget 0, N = 64 | 0.00 | 2.4 | 0.1141 | 92 |
+| LM, budget 25, N = 16 | 0.00 | 2.5 | 0.0671 | 49 |
+| LM, budget 25, N = 64 | 0.00 | 2.4 | 0.2140 | 150 |
+| LM, budget 25, N = 256 | 0.00 | 1.8 | 0.2696 | 202 |
 | Backprop, N = 16 | 0.00 | n/a | 0.0000 | 6 |
 | Backprop, N = 64 | 0.00 | n/a | 0.0000 | 5 |
 | Backprop, N = 256 | 0.00 | n/a | 0.0000 | 5 |

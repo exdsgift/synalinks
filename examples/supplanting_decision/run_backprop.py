@@ -65,7 +65,9 @@ def predict(network, features):
 def main(n, seed, results=RESULTS):
     path = results / f"backprop_n{n}_s{seed}.json"
     if path.exists():
-        raise SystemExit(f"{path} exists: delete it, or move it out of `results/`.")
+        raise SystemExit(
+            f"{path} exists: delete it, or move it to a subfolder of `results/`."
+        )
     train, val = (arrays(split) for split in task.labelled_data(seed, n))
     x_test, y_test = arrays(task.test_data())
     start = numpy_weights(seed)
