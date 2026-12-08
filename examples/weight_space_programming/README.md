@@ -549,7 +549,10 @@ uv run python report.py
 
 The baselines repeat their numbers exactly. The LM runs do not, because the model
 samples at its default temperature: the first full set scored 0.661 ± 0.100 at budget 25
-([`d13e58c2`](https://github.com/exdsgift/synalinks/commit/d13e58c2)), where the committed set scores 0.717 ± 0.043.
+([`d13e58c2`](https://github.com/exdsgift/synalinks/commit/d13e58c2)), where the
+committed set scores 0.717 ± 0.043. The random searches with 10 and 25 evaluations were
+run again after the scripts began to record the size of the network they keep, and their
+accuracies did not change.
 
 The tests of these scripts run with `uv run pytest` from this folder.
 
