@@ -170,20 +170,19 @@ purpose. The reasons are in the design's
   - `synalinks/src/modules/neural_networks/`: `NeuralNetwork`, the Keras adapter and
     their tests;
   - `synalinks/src/optimizers/weight_space_programmer.py` and its test;
-  - a fix to `Module._maybe_build` with one input, in `synalinks/src/modules/module.py`,
-    with its test, merged upstream as
-    [SynaLinks/synalinks#496](https://github.com/SynaLinks/synalinks/pull/496);
   - the API exports, the documentation pages under `docs/Synalinks API/`, `mkdocs.yml`,
     and the optional `neural` extra in `pyproject.toml` and `uv.lock`;
   - `examples/weight_space_programming/`: the rings experiment, its results and its
     README;
   - `examples/supplanting_decision/`: the `Decision` experiment, its data, its results
     and its README.
-- three fixes to upstream code found while building this work, each opened from upstream
-  `main` with a failing test and merged upstream:
+- four fixes to upstream code found while building this work, each opened from upstream
+  `main` with a failing test and merged upstream, so the branch no longer carries them:
+  - [SynaLinks/synalinks#496](https://github.com/SynaLinks/synalinks/pull/496): a custom
+    `build` receives a single data model, not a one-element list;
   - [SynaLinks/synalinks#499](https://github.com/SynaLinks/synalinks/pull/499):
-    `Module.get_build_config` keeps the input schema, which `NeuralNetwork` works around
-    on this branch;
+    `Module.get_build_config` keeps the input schema, so a saved `NeuralNetwork` loads
+    with the schema it was built with;
   - [SynaLinks/synalinks#500](https://github.com/SynaLinks/synalinks/pull/500): OMEGA
     masks only the top level of a variable, so nested records such as a network's weights
     survive;

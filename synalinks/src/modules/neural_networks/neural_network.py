@@ -224,10 +224,6 @@ class NeuralNetwork(Module):
     async def compute_output_spec(self, inputs, training=False):
         return SymbolicDataModel(schema=self.schema, name=self.name)
 
-    def get_build_config(self):
-        # The default stores the symbolic input itself, whose schema is lost on load.
-        return {"input_schema": self.input_schema} if self.built else None
-
     def get_config(self):
         # The network is read from the variable, which the optimizers update.
         return {
