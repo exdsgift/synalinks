@@ -1,0 +1,28 @@
+# 26: Rings with several proposals per run
+
+**Question:** design a set of runs on the rings task in which the `WeightSpaceProgrammer` makes several proposals in one `fit()`, each one starting from the network the previous ones left. The aim is the subject's §2: "writing a network from scratch, then tuning and growing it until it solves the task". Every run so far made one proposal.
+
+**Type:** grilling (HITL), with `mattpocock-skills:grilling` and `mattpocock-skills:domain-modeling`.
+
+**Status:** round 1 asked (2026-12-08)
+
+## Facts (read from the code on `feat/neural-network`, 2026-12-08)
+
+- **One proposal is one epoch.** `task.run` calls `fit(..., batch_size=200, epochs=1)`: one batch per epoch, so `epochs=K` gives K proposals. `max_evaluations` is a budget per proposal, so K proposals of budget 25 use up to 25K evaluations.
+- **The next parent.** After epoch 0, `Optimizer.on_batch_begin` draws the parent at random among `best_candidates`, the best `population_size` children (default 10) by `candidate_score`, a lower confidence bound (`reward - 0.25 / sqrt(reward_count)`) of the validation reward. With K ≤ 10 and the default, the parent is any earlier child, a bad one included. `population_size=1` makes it always the best so far.
+- **The starting network never enters the population.** `maybe_add_candidate` appends every child, whatever its validation reward. `on_train_end` assigns the best child. So:
+  - with one proposal, the child replaces the start whatever its validation score: the validation split chooses nothing;
+  - with K proposals, the validation split chooses among the K children, and proposal 2 starts from a child even if it is worse than the start.
+- **No memory across proposals.** Each proposal is a new agent in a new sandbox, which sees the parent network, `parent_reward` (its mean reward on the training batch) and its budget, and nothing of earlier proposals (ticket 09).
+- **Only the last trajectory is kept.** `WeightSpaceProgrammer.last_trajectory` is overwritten by each proposal; the counters are running totals over the run.
+- **Cost and time of one proposal at budget 25**, from the 6 runs of `rlm_b25_s*` and `rlm_h1_b25_s*`: $0.19 to $0.26 (mean about $0.22), 141 to 209 s.
+- **Spend:** $9.90 of $32.40, so $22.50 left.
+- **References already measured** (3 seeds): LM b25 0.717 ± 0.043, b50 0.805 ± 0.130, random search b50 0.532 ± 0.046, backprop 0.970 ± 0.002; from the 1-unit start, LM b25 0.656 ± 0.054, random search 0.583 ± 0.053, backprop 0.617 ± 0.002.
+
+## Found in passing
+
+The root README and the demo README say that the validation half "decides what survives". With one proposal per run it chooses nothing (see above). The spec says it right ("Across proposals, the outer loop keeps candidates by validation reward").
+
+## Answer so far
+
+Round 1 asked on 2026-12-08: the claim and the start network, the number of proposals, the parent rule.
