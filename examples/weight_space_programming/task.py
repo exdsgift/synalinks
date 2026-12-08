@@ -140,8 +140,7 @@ async def build_program(seed, hidden=HIDDEN):
 
 
 async def _test_accuracy(program, x, y):
-    # One batch: `evaluate` averages the batch means, so a short last batch would
-    # weigh as much as a full one.
+    # One batch, as for validation.
     metrics = await program.evaluate(x=x, y=y, batch_size=len(x), verbose=0)
     return metrics["reward"]  # the mean of ExactMatch is the accuracy
 
