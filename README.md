@@ -12,9 +12,13 @@ This fork is a submission to the
   scores some of them with a limited budget of evaluations, and submits one. It never
   sees the training data.
 
-The experiment asks whether those evaluations help, on a two-ring classification task.
+Two experiments test it:
+- **the rings experiment** asks whether those evaluations help, on a two-ring
+  classification task whose fields mean nothing;
+- **the `Decision` experiment** asks whether a network the agent writes can replace an
+  LM-driven `Decision` in a program, on a real dataset whose fields mean something.
 
-**The results**, as test accuracy over 3 seeds, with the LM runs on `openai/gpt-5.5`:
+**The rings results**, as test accuracy over 3 seeds, with the LM on `openai/gpt-5.5`:
 
 | Condition | Seeds | Mean ± std | Per seed |
 | --- | --- | --- | --- |
@@ -36,9 +40,62 @@ The success criterion was fixed before the runs, and it is **met**:
 
 The 9 LM runs of the registered set cost $1.47. The extras were added afterwards: budget 50
 and random search 50, and a growth set on a start too small to solve the task, which has
-its own criterion and does **not** meet it. The 6 extra LM runs cost $1.38. The setup, the agent's exact instructions, the manual review
-of its code, the limits and the commands to rerun every condition are in
+its own criterion and does **not** meet it. The 6 extra LM runs cost $1.38. The setup, the
+agent's exact instructions, the manual review of its code, the limits and the commands to
+rerun every condition are in
 [`examples/weight_space_programming/README.md`](examples/weight_space_programming/README.md).
+
+**A network in place of a `Decision`.** The dataset is Breast Cancer Wisconsin
+(Diagnostic): 10 measurements of a breast mass per row. A `Decision` answers "malignant or
+benign" with one LM call per row. The agent writes a 10 → 8 → 2 network from the
+descriptions of the fields, the same text the `Decision` reads, with N labelled rows: half
+of them are scored by `evaluate`, and half decide what survives. Backprop gets the same
+rows. Test accuracy on 200 fixed rows, over 3 seeds, with the LM runs on `openai/gpt-5.5`:
+
+| Condition | Seeds | Mean ± std |
+| --- | --- | --- |
+| `Decision`, zero-shot, one LM call per prediction | 1 | 0.945 |
+| LM, budget 0, N = 64 | 3 | 0.922 ± 0.003 |
+| LM, budget 25, N = 16 | 3 | 0.807 ± 0.158 |
+| LM, budget 25, N = 64 | 3 | 0.905 ± 0.018 |
+| LM, budget 25, N = 256 | 3 | 0.933 ± 0.010 |
+| Backprop, N = 16 | 3 | 0.722 ± 0.138 |
+| Backprop, N = 64 | 3 | 0.887 ± 0.029 |
+| Backprop, N = 256 | 3 | 0.913 ± 0.028 |
+| Backprop, all 369 labelled rows | 3 | 0.915 ± 0.015 |
+
+Its success criterion was also fixed before the runs, and it is **met**:
+- budget 25 is above backprop on the same rows, by +0.085 at N = 16 and +0.018 at N = 64;
+- budget 25 at N = 64 is 0.040 below the `Decision`, within the 0.05 allowed.
+
+A prediction of the `Decision` costs $0.014 and takes 7.5 s. A prediction of the network
+costs nothing and takes 1.7 to 3.2 ms. A budget 25 run, done once, costs $0.06 to $0.36.
+The experiment cost $5.14. What the results do not show:
+- **The evaluations did not help here.** Budget 0 (0.922) scores above budget 25 (0.905)
+  at N = 64: the descriptions of the fields do the work.
+- **The prior is partly recall.** The description never names the dataset, yet 4 of the 12
+  runs name it or write down its class means. The runs of the criterion, at N = 16 and
+  N = 64, show no such trace, but the experiment cannot tell reading the descriptions from
+  remembering the dataset.
+- **The gaps to backprop are small**, and they rest partly on its rule for ties between
+  learning rates. With the best rate on the test set they would be +0.072 and +0.005.
+- **The sandbox imports any package the environment has.** One run loaded the dataset from
+  scikit-learn, which mlflow installs, and scored rules on every row. It is excluded, its
+  cost still counts, and it was redone in an environment without scikit-learn. "No
+  labelled data in the sandbox" holds only when no installed package bundles the data. An
+  allowlist of imports in the sandbox is future work.
+- **The agent reads the descriptions of the fields through the network's `description`**,
+  the field issue #390 gives for "what the inputs and outputs mean". The schema of the
+  inputs that the agent sees carries names and types only.
+
+Everything else, from the network the agent wrote to the commands to rerun every
+condition, is in
+[`examples/supplanting_decision/README.md`](examples/supplanting_decision/README.md).
+
+**Spend.** The two `results/` folders record $8.00 of LM calls. With the $1.90 of the
+pilot, the development runs and the first full set of the rings, the total is $9.90,
+against the cap of €30 ($32.40) set for this work. Both experiments check that cap
+before each LM run.
 
 **Departures from issue #390.** Six points of the issue are done differently, on
 purpose. The reasons are in the design's
@@ -54,8 +111,9 @@ purpose. The reasons are in the design's
 | `KERAS_BACKEND` set when Synalinks is imported | Set just before the first Keras import, only if Keras is not loaded yet | Users who never build a network keep their own Keras backend |
 
 **How language models were used.**
-- **The LM the optimizer calls:** `openai/gpt-5.5` for the final runs, through litellm.
-  One pilot run on `openrouter/anthropic/claude-haiku-5.5` measured the cost.
+- **The LM the optimizer calls:** `openai/gpt-5.5` for the final runs, through litellm,
+  and the same model for the `Decision` it is compared with. One pilot run on
+  `openrouter/anthropic/claude-haiku-5.5` measured the cost.
 - **AI assistance during development:** the author worked with Claude Code. Claude Opus
   5.5 drafted the design, split it into tickets, reviewed every change and ran the
   experiment. Claude Sonnet 5.5 and Claude Opus 5.5 sessions implemented the tickets.
@@ -72,10 +130,14 @@ purpose. The reasons are in the design's
     their tests;
   - `synalinks/src/optimizers/weight_space_programmer.py` and its test;
   - a fix to `Module._maybe_build` with one input, in `synalinks/src/modules/module.py`,
-    with its test;
+    with its test, merged upstream as
+    [SynaLinks/synalinks#496](https://github.com/SynaLinks/synalinks/pull/496);
   - the API exports, the documentation pages under `docs/Synalinks API/`, `mkdocs.yml`,
     and the optional `neural` extra in `pyproject.toml` and `uv.lock`;
-  - `examples/weight_space_programming/`: the experiment, its results and its README.
+  - `examples/weight_space_programming/`: the rings experiment, its results and its
+    README;
+  - `examples/supplanting_decision/`: the `Decision` experiment, its data, its results
+    and its README.
 
 ---
 
