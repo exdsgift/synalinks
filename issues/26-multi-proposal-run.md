@@ -4,7 +4,7 @@
 
 **Type:** grilling (HITL), with `mattpocock-skills:grilling` and `mattpocock-skills:domain-modeling`.
 
-**Status:** round 1 answered, round 2 asked (2026-12-08)
+**Status:** design done, implementation dispatched (2026-12-08)
 
 ## Facts (read from the code on `feat/neural-network`, 2026-12-08)
 
@@ -32,7 +32,17 @@ Round 1 (2026-12-08, the user took the master's recommendations):
 - **Proposals:** K = 6 per run, fixed, no early stop, budget 25 per proposal; 3 seeds per start, about $8 in all.
 - **Parent rule:** `population_size=1`, so each proposal starts from the best network so far by validation score. Proposal 2 starts from proposal 1's network even if it is worse than the start, which never enters the population.
 
-Round 2 asked on 2026-12-08: the criterion of A, the criterion of B, the baselines.
+Round 2 (2026-12-08, the user took the master's recommendations). All means are over seeds 0, 1 and 2, on the network kept after the proposal named; budget 25 per proposal; a verdict only when every condition it compares has its 3 seeds.
+- **Criterion of A (8-unit start, K = 6).** Met if:
+  1. the mean test accuracy after proposal 6 is at least the mean after proposal 1, in the same runs, plus 0.10;
+  2. it is at least the mean of random search with 6 proposals of 25 evaluations, plus 0.10.
+  The distance to backprop (0.970) is reported, with no threshold.
+- **Criterion of B (1-unit start, K = 6)**, the registered growth criterion with 6 proposals instead of 1. Met if:
+  1. the kept network has more parameters than the start (7) in at least 2 seeds;
+  2. the mean test accuracy is at least the mean of backprop on the 1-unit start (`backprop_h1_s*`) plus 0.10;
+  3. it is above the mean of random search on the 1-unit start with 6 proposals of 25.
+  Whether the mean reaches 0.90 is reported apart, with no verdict.
+- **Baselines:** random search with `--proposals 6` and `population_size=1` on both starts (no LM cost); backprop from the committed runs (no new runs); the single-proposal LM runs at budget 25 as references.
 
 Mechanical choices, by the master:
 - **Where:** the rings folder. `run_rlm.py` and `run_random_search.py` get `--proposals K` (default 1): `epochs=K` and `population_size=1`. Results go to `rlm_k6_b25_s<seed>.json` and `rlm_h1_k6_b25_s<seed>.json`, and the same names with `random_` for random search.
