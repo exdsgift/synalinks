@@ -173,7 +173,7 @@ The standard deviation is the sample one (ddof = 1). Backprop chose a learning r
 - Budget 25 minus random search 25: **+0.180**, against the > 0 required.
 
 A first full set, run before upstream `main` was merged into this branch, met the
-criterion too: +0.148 and +0.124. The merge changed the trainer and the format of the
+criterion too: +0.148 and +0.124 (its results are in [`d13e58c2`](https://github.com/exdsgift/synalinks/commit/d13e58c2)). The merge changed the trainer and the format of the
 agent's messages, so every condition was run again on the merged code.
 
 **Budget 50 (extra).** The mean is 0.805 ± 0.130, 0.089 above budget 25 and 0.273 above
@@ -275,8 +275,8 @@ hand-written hypotheses and their evaluation.
   larger networks.
 - **The random search is a weak baseline.** It perturbs the starting weights and barely
   moves in 25 or 50 tries. A stronger black-box search was not measured.
-- **Three seeds are few.** The first full set gave 0.661 ± 0.100 at budget 25, this one
-  0.717 ± 0.043. At budget 50 the seeds range from 0.718 to 0.955.
+- **Three seeds are few.** The first full set gave 0.661 ± 0.100 at budget 25
+  ([`d13e58c2`](https://github.com/exdsgift/synalinks/commit/d13e58c2)), this one 0.717 ± 0.043. At budget 50 the seeds range from 0.718 to 0.955.
 - **Budget 10 is no better than random search.**
 - **The agent grows networks only a little** (see [Growth](#growth-a-start-too-small-to-solve-the-task)).
 - **Backprop is far ahead** (0.970). The case for this method is a reward without
@@ -530,7 +530,9 @@ for h in 8 1; do for s in 0 1 2; do uv run python run_random_search.py --budget 
 The LM runs need `OPENAI_API_KEY`. `run_rlm.py` reads the key variable of the model's
 provider: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`. Each run adds up
 the money spent so far, as the cost paragraph above describes, and refuses to start if
-one more run could pass the cap of 32.40 dollars. It never overwrites a result file or a
+one more run could pass the cap of 32.40 dollars. The committed results count as spent,
+$18.37 with the $1.90 outside both folders, so pass your own cap with `--cap-usd` to run
+the whole set again (it costs about $11). A run never overwrites a result file or a
 trajectory, so to repeat a set, move the earlier LM files into `results/excluded/`, where
 their cost still counts and `report.py` does not read them:
 
@@ -546,14 +548,21 @@ uv run python report.py
 `results/proposals.png`.
 
 The baselines repeat their numbers exactly. The LM runs do not, because the model
-samples at its default temperature: the first full set scored 0.661 ± 0.100 at budget 25,
-where the committed set scores 0.717 ± 0.043.
+samples at its default temperature: the first full set scored 0.661 ± 0.100 at budget 25
+([`d13e58c2`](https://github.com/exdsgift/synalinks/commit/d13e58c2)), where the committed set scores 0.717 ± 0.043.
 
 The tests of these scripts run with `uv run pytest` from this folder.
 
-Where `uv sync` does not work, for example on an Intel Mac, the same commands run in a
-Linux container:
+Where `uv sync` does not work, for example on an Intel Mac, where `pylance` has no wheel,
+the same commands run in a Linux container. The environment lives in a Docker volume
+(`UV_PROJECT_ENVIRONMENT`): without it, `uv sync` would replace the `.venv` of the host
+with Linux binaries. In the container, call `python` and `pytest` instead of
+`uv run python` and `uv run pytest`: `uv run` would sync that environment again.
 
 ```bash
-docker run --rm -it --privileged --env OPENAI_API_KEY -v "$PWD":/work -w /work python:3.13 bash -c "apt-get update && apt-get install -y fuse3 && pip install uv && uv sync --extra neural && cd examples/weight_space_programming && bash"
+docker run --rm -it --privileged --env OPENAI_API_KEY -v "$PWD":/work -w /work -v wsp-venv:/opt/venv -e UV_PROJECT_ENVIRONMENT=/opt/venv python:3.13 bash -c 'apt-get update && apt-get install -y fuse3 && pip install uv && uv sync --extra neural && export PATH=/opt/venv/bin:$PATH && cd examples/weight_space_programming && exec bash'
 ```
+
+Measured in that container on an Intel Mac: the install takes about 6 minutes, the tests
+of this folder about 12, a baseline run 30 seconds to 2 minutes, and all the baselines
+about 30 minutes. Importing Synalinks takes 15 to 35 seconds of each command.
