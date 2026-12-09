@@ -121,6 +121,7 @@ from synalinks.api import MLflowDataset
 from synalinks.api import Module
 from synalinks.api import MultiDecision
 from synalinks.api import MultiServerMCPClient
+from synalinks.api import NeuralNetwork
 from synalinks.api import NonAdvice
 from synalinks.api import Not
 from synalinks.api import NotFoundException
@@ -201,6 +202,7 @@ from synalinks.api import TurnFaithfulness
 from synalinks.api import TurnRelevancy
 from synalinks.api import UpdateKnowledge
 from synalinks.api import VectorRAGAgent
+from synalinks.api import WeightSpaceProgrammer
 from synalinks.api import WriteInfo
 from synalinks.api import Xor
 from synalinks.api import __version__

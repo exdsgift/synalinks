@@ -1,7 +1,7 @@
 # Weight-Space Programming in Synalinks
 
 *   **Author:** Gabriele Durante
-*   **Status:** Reviewed (EGM review, Stages 5-9, 2026-12-06)
+*   **Status:** Reviewed on 2026-12-06
 *   **Date:** 2026-12-06
 
 --------------------------------------------------------------------------------
@@ -207,9 +207,10 @@ which fixes the deliverables and the time:
     no restriction to a known-good layer set. This design ships Keras, jax and
     scipy as an optional extra (Alternative C) and refuses layers outside an
     allowlist (rows 1 and 5 of
-    [Deviations from issue #390](#deviations-from-issue-390)). The
-    maintainers are asked to confirm both before implementation; their answer
-    can change the shape of `keras_adapter`.
+    [Deviations from issue #390](#deviations-from-issue-390)). Decided on
+    2026-12-06: the optional extra and `disable_keras_backend()` stay, because
+    Synalinks is not built on Keras; the maintainers put approaches without
+    Keras out of scope. The allowlist stays unless the maintainers object.
 
 ## Critical User Journeys (CUJs)
 
@@ -281,7 +282,7 @@ Detailed Implementation Plan lists every file.
 
 ```mermaid
 flowchart TD
-  subgraph neural ["synalinks/src/modules/neural/"]
+  subgraph neural ["synalinks/src/modules/neural_networks/"]
     nn["NeuralNetwork module"]
     kn["KerasNetwork variable"]
     ka["keras_adapter (imports Keras on first use)"]
@@ -506,7 +507,7 @@ sequenceDiagram
     It receives no per-sample predictions either. The prompt sees only a
     summary of these inputs; the full values are bound in the sandbox as the
     variable `inputs`.
-3.  **Host tools.** The RLM agent is built once in `build`, with
+3.  **Host tools.** The RLM agent is built once, on the first `_search`, with
     `recursive=False`, two host tools, and the RLM's own `submit`. Sandbox
     code calls the tools as ordinary Python functions; the RLM forwards each
     call to the host and returns its JSON result. Each tool reads the current
@@ -615,6 +616,8 @@ the user's description.
 | 4 | A missing weight path means "initialize this new layer" | Path sets must be equal | Every weight is explicit; the agent initializes new layers itself, for example by Net2Net growth |
 | 5 | Keras as a hard dependency; remove `disable_keras_backend()` | Optional extra `synalinks[neural]`; the stub is kept and detected | Alternative C; changing the keras-tuner integration is outside the four components |
 | 6 | `KERAS_BACKEND` set in `synalinks/__init__.py` at import | Set by `keras_adapter` just before its first Keras import, only if Keras is not loaded yet | Users who never build a network keep their Keras backend |
+| 7 | `architecture` as a dict, `weights` as nested lists keyed by path, a `description` field | `architecture` as a JSON string with sorted keys, `weights` as records of `path`, `shape` and `values`; the description is the variable's own | Alternatives A and B |
+| 8 | Keras is importable in the sandbox | Not in the Apple-silicon microVM sandbox; the agent uses NumPy and the host tools | The microVM guest has a fixed wheel list without Keras |
 
 ## Risks and Mitigations
 
@@ -961,13 +964,13 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
     Keras version within `>=3.16.0,<4`, plus jax, jaxlib and scipy. The base
     dependencies do not change.
 
-##### 5. `synalinks/src/modules/neural/__init__.py` (Create)
+##### 5. `synalinks/src/modules/neural_networks/__init__.py` (Create)
 
 *   **Type / Scope**: package.
 *   **Proposed Changes**: imports `NeuralNetwork` and `KerasNetwork` from
     `neural_network`.
 
-##### 6. `synalinks/src/modules/neural/keras_adapter.py` (Create)
+##### 6. `synalinks/src/modules/neural_networks/keras_adapter.py` (Create)
 
 *   **Type / Scope**: internal Python module; the only library file added by
     this design that imports Keras.
@@ -975,17 +978,23 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
     *   `class InvalidNetworkError(ValueError)`.
     *   Allowlists, written out as literals in the file, because the module
         does not import Keras when it loads:
-        *   `ALLOWED_LAYERS` = `InputLayer`, `Dense`, `Dropout`,
-            `Activation`, `ReLU`;
+        *   `ALLOWED_LAYERS`: a table with one entry per layer class
+            (`InputLayer`, `Dense`, `Dropout`, `Activation`, `ReLU`). Each
+            entry holds the config keys the pinned Keras writes for that
+            class, its parameter count and its output width, both computed
+            from its config and its input width. `_check_config` reads
+            layers only through this table, so adding a layer is one entry
+            and its tests (decided on 2026-12-06: start with these five, and
+            add an entry when the trajectories show the agent asking for a
+            refused layer);
         *   `ALLOWED_CONTAINERS` = `Functional`, `Sequential`;
         *   `ALLOWED_POLICIES` = `DTypePolicy`, whose `name` must be
             `"float32"`;
         *   `ALLOWED_INITIALIZERS`: the class names of the built-in
             initializers of the pinned Keras version;
         *   `ALLOWED_ACTIVATIONS`: the names of the built-in activations of
-            the pinned Keras version;
-        *   `ALLOWED_KEYS`: for each class in `ALLOWED_LAYERS`, the config
-            keys that the pinned Keras writes for it.
+            the pinned Keras version, except `glu`, which halves the width,
+            and `threshold`, which needs arguments;
     *   `_keras()`: on the first call, if `"keras"` is not in `sys.modules`,
         calls `os.environ.setdefault("KERAS_BACKEND", "numpy")`; then imports
         Keras and caches the module. Any `ImportError` from `import keras`,
@@ -999,15 +1008,20 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
         parameter count:
         *   **Positions**: the top-level object is a container; each entry of
             its `layers` is a layer, and a container there is refused; the
-            `dtype` value of any object is a policy; the value of a key ending
+            `dtype` value of any object is a float32 policy, or the bare
+            string `"float32"` where Keras writes one (`InputLayer`,
+            `__keras_tensor__`); the value of a key ending
             in `_initializer` is an initializer; any other object with a
             `class_name` is refused.
         *   **Names**: every `class_name` is in the allowlist for its
-            position; `module`, when present, is `"keras"` or starts with
-            `"keras."`; `registered_name`, when present, is null or equals
-            `class_name`.
-        *   **Layer keys**: a layer's config keys are a subset of
-            `ALLOWED_KEYS[class_name]`; keys ending in `_regularizer` or
+            position; `module` is required and equals the value the pinned
+            Keras writes for that class (kept in the class's `ALLOWED_LAYERS`
+            entry, or a constant for the other kinds), because Keras imports
+            any `keras.*` module it is given and loads an object without
+            `module` through its legacy path; `registered_name`, when
+            present, is null or equals `class_name`.
+        *   **Layer keys**: a layer's config keys are a subset of the keys
+            in its `ALLOWED_LAYERS` entry; keys ending in `_regularizer` or
             `_constraint` are null; `lora_rank` and any quantization key are
             absent or null, because they add weights the count does not
             include.
@@ -1019,19 +1033,31 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
             `units` is a positive int and not a bool. A `Sequential` connects
             its layers in order; a `Functional` through its
             `__keras_tensor__` entries. A reference to an unknown layer, or a
-            layer whose input width cannot be determined, is refused.
-        *   **Count**: each `Dense` adds input width × `units`, plus `units`
-            when `use_bias`; the other allowlisted layers add nothing and
-            keep the width.
+            layer whose input width cannot be determined, is refused. Every
+            `build_config`, of a layer or of the container, is absent or has
+            only an `input_shape`, null (as a stock `Functional` container
+            writes it) or equal to `[null, w]`, where `w` is the input
+            width the walk computed for that object, and every
+            `__keras_tensor__` shape equals `[null, w]` for the tensor it
+            names: Keras builds weights from these shapes, so a shape that
+            disagrees would let a small parameter count allocate a large
+            kernel.
+        *   **Count**: each layer adds the parameters its table entry
+            computes and passes on the width it computes: a `Dense` adds
+            input width × `units`, plus `units` when `use_bias`, and outputs
+            `units`; the other four add nothing and keep the width.
     *   `to_variable(model) -> tuple[str, list[dict]]`: serializes the model
-        with `serialize_keras_object` and drops `compile_config`;
-        deserializes it once under `SafeModeScope(True)`; copies the user's
-        weights with `rebuilt.set_weights(model.get_weights())` (same config,
-        so the same order), because the config holds no weight values; reads
+        with `serialize_keras_object`, drops `compile_config` and writes the
+        architecture string `json.dumps(config, sort_keys=True)` first,
+        because Keras consumes the config it deserializes (a `Functional`'s
+        is emptied); deserializes a copy parsed from that string once under
+        `SafeModeScope(True)`; copies the user's weights with
+        `rebuilt.set_weights(model.get_weights())` (same config, so the same
+        order), because the config holds no weight values; reads
         `variable.path`, shape and float32 values of every weight in
-        `rebuilt.weights`. Returns `(json.dumps(config, sort_keys=True),
-        records)`, where each record is `{"path": ..., "shape": ...,
-        "values": ...}` with `values` flattened row-major.
+        `rebuilt.weights`. Returns `(architecture, records)`, where each
+        record is `{"path": ..., "shape": ..., "values": ...}` with `values`
+        flattened row-major.
     *   `build_network(architecture, weights, input_size, output_size,
         max_params) -> keras.Model` runs these checks in order. A failed
         check raises `InvalidNetworkError` with a one-sentence message. No
@@ -1048,9 +1074,9 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
             succeeds, with an assertion that `in_safe_mode()` is true inside
             the scope (`SafeModeScope` is private Keras API, imported from
             `keras.src.saving.serialization_lib`);
-        6.  the set of record paths equals the set of paths in
-            `model.weights` (name the missing and the extra paths), and each
-            record's `shape` equals that weight's shape;
+        6.  no record path appears twice; the set of record paths equals the
+            set of paths in `model.weights` (name the missing and the extra
+            paths), and each record's `shape` equals that weight's shape;
         7.  the model's input size equals `input_size` and its output size
             equals `output_size`;
         8.  after assigning the weights as float32, a forward pass on one row
@@ -1063,7 +1089,7 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
         `model(features, training=False)` and converts the result with
         `keras.ops.convert_to_numpy`.
 
-##### 7. `synalinks/src/modules/neural/neural_network.py` (Create)
+##### 7. `synalinks/src/modules/neural_networks/neural_network.py` (Create)
 
 *   **Type / Scope**: Python library module.
 *   **Proposed Changes**:
@@ -1118,9 +1144,9 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
 
 *   **Type / Scope**: package exports.
 *   **Proposed Changes**: import `NeuralNetwork` from
-    `synalinks.src.modules.neural`.
+    `synalinks.src.modules.neural_networks`.
 
-##### 9. `synalinks/src/modules/neural/keras_adapter_test.py` (Create)
+##### 9. `synalinks/src/modules/neural_networks/keras_adapter_test.py` (Create)
 
 *   **Type / Scope**: unit tests.
 *   **Proposed Changes**:
@@ -1131,14 +1157,19 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
         calls `keras_adapter._keras()` inside `try/except ImportError:
         pytest.skip(..., allow_module_level=True)`. Without the first line,
         Keras would default to the TensorFlow backend, fail to import, and
-        every file would skip silently.
+        every file would skip silently. The guard runs inside
+        `mock.patch.dict(os.environ)`, so `KERAS_BACKEND` does not stay set
+        for test modules that expect no real Keras (`keras_tuner_utils_test`).
+        Tests name every layer and every `Input`: Keras numbers
+        auto-generated names across the models of one process, so two
+        unnamed identical networks give different strings and paths.
     *   **Valid input**: a valid MLP returns a model; a stock `Dense` config
         with its default initializers and `DTypePolicy` passes the walk; so
         does a `Functional` config with the same layers.
     *   **Literal lists**: every name in `ALLOWED_INITIALIZERS` resolves with
         `keras.initializers.get`, every name in `ALLOWED_ACTIVATIONS` with
         `keras.activations.get`, and the `get_config()` keys of a default
-        instance of each allowlisted layer are in `ALLOWED_KEYS`.
+        instance of each allowlisted layer are in its `ALLOWED_LAYERS` entry.
     *   **Check 1**: a non-JSON architecture and one over 65,536 bytes raise
         `InvalidNetworkError`.
     *   **Check 2**, one test per rule: `Lambda`, `TFSMLayer`, `Conv1D` and
@@ -1148,8 +1179,12 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
         `registered_name` that differs from `class_name`, a non-null
         regularizer, a `lora_rank`, a `float16` policy, an unknown config
         key, a second `InputLayer`, a `batch_shape` that is not `[null, n]`,
-        `units` that is zero, negative or a bool, and a dangling
-        `__keras_tensor__` reference each raise an error.
+        `units` that is zero, negative or a bool, a dangling
+        `__keras_tensor__` reference, and a `build_config` or
+        `__keras_tensor__` shape that disagrees with the computed width (for
+        example a `Dense` whose `build_config.input_shape` is
+        `[null, 5000000]` behind a 3-feature `InputLayer`) each raise an
+        error.
     *   **Check 3**: a `Dense(units=2**31)` config raises an error from the
         parameter count, and `deserialize_keras_object` is never called
         (spy). For MLPs of several depths and widths, with and without bias,
@@ -1166,12 +1201,14 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
         `deserialize_keras_object`). This pins the private `SafeModeScope`
         behaviour to the locked Keras version.
     *   **Check 6**: a missing path and an extra path raise one error naming
-        both; a wrong shape raises an error.
+        both; a duplicate path raises an error; a wrong shape raises an
+        error.
     *   **Checks 7 and 8**: an input or output size mismatch, and a forward
         pass with non-finite output, each raise an error.
     *   **`to_variable`**: a Sequential built with `Input` and the same model
         rebuilt from config give the same paths; two identical networks built
-        separately give the same architecture string; for a model whose
+        separately, with the same names, give the same architecture string; a
+        `Functional` converts and rebuilds from its string; for a model whose
         weights were set to non-default values, the record values equal the
         flattened `model.get_weights()` bit for bit; a compiled model
         converts (its `compile_config` is dropped).
@@ -1182,7 +1219,7 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
         imported Keras untouched; a missing Keras raises `ImportError` naming
         `synalinks[neural]`.
 
-##### 10. `synalinks/src/modules/neural/neural_network_test.py` (Create)
+##### 10. `synalinks/src/modules/neural_networks/neural_network_test.py` (Create)
 
 *   **Type / Scope**: unit tests.
 *   **Proposed Changes**: starts with the skip guard of item 9. A program
@@ -1202,7 +1239,7 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
 
 *   **Type / Scope**: documentation.
 *   **Proposed Changes**: section index and the mkdocstrings page, whose
-    directive is `::: synalinks.src.modules.neural.neural_network`, following
+    directive is `::: synalinks.src.modules.neural_networks.neural_network`, following
     the existing Synthesis Modules pages; the Modules API index lists the new
     section.
 
@@ -1234,7 +1271,8 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
             `input_fields: list[FieldSpec]` in feature order,
             `output_fields: list[OutputSpec]` in output-index order (for
             classification, output unit i is `allowed_values[i]`),
-            `parent_reward: float`, `max_evaluations: int`.
+            `parent_reward: float`, `max_evaluations: int`, `max_params: int`
+            (the module's parameter limit).
         *   `AgentOutput(DataModel)`: `candidate_id: str`.
     *   `class _ProposalState`, created fresh at the start of every proposal:
         `x`, `y`, `variable`, `module`, `parent_reward: float`,
@@ -1267,7 +1305,9 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
         (`rlm_agent.py:987-993`). It states:
         *   the task: write weights for the network that maximize the
             reward;
-        *   the contracts of `propose`, `evaluate` and `submit`;
+        *   the contracts of `propose`, `evaluate` and `submit`, with the
+            allowed layers read from `ALLOWED_LAYERS` and the parameter limit
+            `inputs["max_params"]`;
         *   the per-proposal evaluation budget and the error `evaluate`
             returns once it is spent;
         *   that the REPL namespace persists between the snippets of one
@@ -1310,7 +1350,9 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
             the duration to `evaluate_seconds`, updates `best_evaluated`, and
             returns `{"reward": ..., "reward_by_class": ...}`, where
             `reward_by_class` groups the per-sample rewards by target with
-            `_target_key` (`trainer.py:98`). If the program raises, the
+            `_target_key` (`trainer.py:98`), keyed by the target's whole JSON
+            (`'{"label": "low"}'`), and is omitted unless the module's output
+            has one enum field. If the program raises, the
             variable is restored, the unit stays spent, and an error is
             returned.
     *   `propose_new_candidates(step, trainable_variables, x, y, y_pred,
@@ -1341,7 +1383,8 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
             `await sandbox.aclose()` in `finally`.
         *   It stores the trajectory in `self.last_trajectory`, adds the
             increase of the agent LM's `cumulated_calls` to `agent_turns`
-            (this includes the RLM's closing call), and adds the number of
+            (this includes the RLM's closing call; counted in `finally`, so a
+            failed agent call counts its turns too), and adds the number of
             `run_python_code` calls in the trajectory to `code_executions`.
         *   It returns the agent's `candidate_id`: the one passed to `submit`,
             or the one the RLM's closing call writes when iterations run out.
@@ -1471,19 +1514,27 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
     *   **Description** given to the agent, which names neither the
         features' meaning nor the rule: "Binary classification of points
         with two numeric features".
-    *   **Starting network**: `Sequential([Input((2,)), Dense(8,
-        activation="relu", name="hidden"), Dense(2, name="output")])`, 42
+    *   **Starting network**: `Sequential([Input((2,), name="features"),
+        Dense(8, activation="relu", name="hidden"), Dense(2,
+        name="output")], name="network")`, 42
         parameters, Keras default initialization with the run's seed; the
         output is logits, decoded by argmax. `max_params` = 1,000, so
         candidates can grow to 1,000 parameters.
     *   **Program and reward**: `NeuralNetwork` in a functional program,
         `ExactMatch`.
-    *   **LM settings**: `LanguageModel(model=<id>, temperature=0.0)`;
-        `max_iterations=30`, `timeout=60`.
+    *   **LM settings**: `LanguageModel(model=<id>)`, with no temperature:
+        reasoning models such as GPT-5.5 accept only their default;
+        `max_iterations=30`, `timeout=60`. The final runs use
+        `openai/gpt-5.5`.
     *   **Training**: `fit(x_train, y_train, validation_data=(x_val, y_val),
-        batch_size=200, minibatch_size=None, epochs=1)`, so each run is one
-        proposal and each child is scored on the whole validation split
-        (the defaults would hold out 10% of `x` and score on 4 rows).
+        batch_size=200, validation_batch_size=200, minibatch_size=None,
+        epochs=1)`, so each run is one proposal and each child is scored on
+        the whole validation split (the defaults would hold out 10% of `x`
+        and score on 4 rows).
+    *   **Test accuracy**: `evaluate(x_test, y_test, batch_size=1000)`.
+        `fit` and `evaluate` average the means of their batches, so a short
+        last batch would weigh as much as a full one; one batch per split
+        keeps the logged validation reward and the test accuracy exact.
 
 ##### 20. `examples/weight_space_programming/run_rlm.py` (Create)
 
@@ -1523,11 +1574,13 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
 
 *   **Type / Scope**: experiment script, separate process.
 *   **Proposed Changes**: sets `KERAS_BACKEND=jax` before importing Keras;
-    builds the starting network of item 19 with the run's seed; trains it
+    builds the starting network of item 19 and sets the weights that
+    `task.starting_network(seed)` draws under NumPy, taken from a NumPy
+    subprocess, because the same seed initializes differently under jax; trains it
     with Adam and sparse categorical cross-entropy from logits on the same
     200 training rows, full batch, for 500 epochs with no early stopping,
     once for each learning rate 1e-3, 3e-3 and 1e-2; keeps the rate with the
-    best validation accuracy; writes that rate and its test accuracy to
+    best validation accuracy, the lowest rate on a tie; writes that rate and its test accuracy to
     `results/backprop_s<seed>.json`.
 
 ##### 23. `examples/weight_space_programming/report.py` (Create)
@@ -1571,7 +1624,7 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
     and would then expose `examples/`. If the container still cannot confine
     the sandbox, the sandbox tests count as verified only in fork CI.
 *   **Unit and functional tests**: `uv run pytest synalinks/src/metrics
-    synalinks/src/modules/neural synalinks/src/optimizers -v`, then the full
+    synalinks/src/modules/neural_networks synalinks/src/optimizers -v`, then the full
     `./shell/test.sh` before each pull request.
 *   **Warnings**: pytest turns every warning outside the ignored categories
     into an error (`filterwarnings` in `pyproject.toml` starts with
