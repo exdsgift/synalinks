@@ -7,7 +7,9 @@ as a declared extra. It is compared with a random search that gets the same numb
 evaluations and with ordinary backpropagation. A second set starts from a network too
 small to solve the task, so that the agent has to grow it (see [Growth](#growth-a-start-too-small-to-solve-the-task)).
 A third set makes 6 proposals in one run, each from the best network so far, on both
-starts (see [Several proposals per run](#several-proposals-per-run)).
+starts (see [Several proposals per run](#several-proposals-per-run)). A last set compares
+every LM condition with an evolution strategy that climbs, at the same budget (see
+[Against an evolution strategy](#against-an-evolution-strategy)).
 
 The pieces come from this branch:
 - `NeuralNetwork`, a Synalinks module that holds a Keras network as a trainable
@@ -35,8 +37,8 @@ Over 3 seeds, the mean test accuracy at budget 25 must be:
 `report.py` applies it, and gives no verdict unless each of the three conditions has
 all 3 seeds.
 
-Budget 50, random search 50, the growth set and the set with several proposals below were
-added after the first set was committed. They are declared extras: none of them changes this criterion, and every run
+Budget 50, random search 50, the growth set, the set with several proposals and the
+evolution strategy below were added after the first set was committed. They are declared extras: none of them changes this criterion, and every run
 of every extra is reported.
 
 ## Setup
@@ -54,8 +56,8 @@ The settings are in [`task.py`](task.py) and are the same for every run.
 | Training | `fit(x_train, y_train, validation_data=(x_val, y_val), batch_size=200, validation_batch_size=200, minibatch_size=None, epochs=1)`: one proposal per run |
 | Test accuracy | `evaluate(x_test, y_test, batch_size=1000)` |
 
-The run seed sets only the network's initialization and, for random search, its
-perturbations.
+The run seed sets only the network's initialization and, for random search and the
+evolution strategy, their perturbations.
 
 The conditions:
 - **LM, budget 0, 10, 25 or 50** ([`run_rlm.py`](run_rlm.py)): the agent gets that many
@@ -63,6 +65,9 @@ The conditions:
 - **Random search, budget 10, 25 or 50** ([`run_random_search.py`](run_random_search.py)):
   each candidate is a Gaussian perturbation (std 0.1) of the starting weights, scored
   with the same `evaluate`. The best one is kept.
+- **(1+1)-ES, the same budgets and starts** (`run_random_search.py --strategy es`, an
+  extra): a search that climbs, described in
+  [Against an evolution strategy](#against-an-evolution-strategy).
 - **Backprop** ([`run_backprop.py`](run_backprop.py)): Adam on the same starting
   weights, for 500 full-batch epochs, at learning rates 1e-3, 3e-3 and 1e-2. The rate
   with the best validation accuracy is kept, the lowest one on a tie.
@@ -273,11 +278,13 @@ hand-written hypotheses and their evaluation.
 - **The task is a toy.** Two features and a radial boundary are a textbook case. These
   results say nothing about tasks without a simple closed-form boundary, or about
   larger networks.
-- **The random search is a weak baseline.** It perturbs the starting weights and barely
-  moves in 25 or 50 tries. A stronger black-box search was not measured.
+- **A simple evolution strategy comes close on this start.** Random search perturbs the
+  starting weights and barely moves in 25 or 50 tries. A (1+1)-ES that climbs reaches
+  0.687 with 25 evaluations, 0.03 below the LM, within the spread of 3 seeds, and is
+  ahead at 10 (see [Against an evolution strategy](#against-an-evolution-strategy)).
 - **Three seeds are few.** The first full set gave 0.661 ± 0.100 at budget 25
   ([`d13e58c2`](https://github.com/exdsgift/synalinks/commit/d13e58c2)), this one 0.717 ± 0.043. At budget 50 the seeds range from 0.718 to 0.955.
-- **Budget 10 is no better than random search.**
+- **Budget 10 is no better than random search**, and below the evolution strategy.
 - **The agent grows networks only a little** (see [Growth](#growth-a-start-too-small-to-solve-the-task)).
 - **Backprop is far ahead** (0.970). The case for this method is a reward without
   gradients, very few evaluations, or a network that has to be readable, not accuracy.
@@ -487,6 +494,56 @@ What these results do not show:
   in three stalled at 0.724.
 - **Three seeds.** The per-seed spread is wide, from 0.724 to 0.983 on the same start.
 
+## Against an evolution strategy
+
+Random search perturbs the starting weights and never climbs, so beating it says little.
+This last set, a declared extra, adds a search that climbs: a (1+1)-ES with the
+one-fifth success rule (Rechenberg, 1973), run by `run_random_search.py --strategy es`.
+- **A child** adds Gaussian noise of std σ to every weight of the best network of the
+  proposal so far. It replaces that network when its reward on the training batch, from
+  the same `evaluate`, is at least as high.
+- **The step σ** starts at 0.1, the std of random search. After each evaluation it is
+  multiplied by `exp((s − 1/5) / √(n + 1))`, where `s` is 1 for a success and 0
+  otherwise and `n` is the number of weights, so it holds steady when one child in five
+  succeeds. It carries over to the next proposal.
+- **Like random search** it never changes the architecture, calls no LM and repeats its
+  numbers exactly. σ was not tuned.
+
+CMA-ES was not used: at 42 weights its default population is 15 children, so 25
+evaluations are under two generations and its covariance never adapts.
+
+The protocol was committed before any run, in
+[`aa946251`](https://github.com/exdsgift/synalinks/commit/aa946251) on the plan branch,
+with no threshold: the registered criteria above stay against random search. The 18 runs,
+the six conditions of random search with 3 seeds each, ran on commit
+[`dd18e7fe`](https://github.com/exdsgift/synalinks/commit/dd18e7fe). Mean test
+accuracy:
+
+| Condition | LM | (1+1)-ES | Random search | LM minus ES |
+| --- | --- | --- | --- | --- |
+| Budget 10 | 0.523 | 0.632 ± 0.106 | 0.530 | −0.109 |
+| Budget 25 | 0.717 | 0.687 ± 0.056 | 0.537 | +0.029 |
+| Budget 50 | 0.805 | 0.745 ± 0.106 | 0.532 | +0.061 |
+| 1 hidden unit, budget 25 | 0.656 | 0.575 ± 0.054 | 0.583 | +0.081 |
+| Default start, 6 proposals of 25 | 0.894 | 0.833 ± 0.163 | 0.737 | +0.061 |
+| 1 hidden unit, 6 proposals of 25 | 0.897 | 0.591 ± 0.063 | 0.583 | +0.306 |
+
+The per-seed results are in [`results/summary.md`](results/summary.md), and the ES lines
+are in both plots.
+
+What this set shows:
+- **On the default start, the ES comes close.** With 25 evaluations it reaches 0.687,
+  0.03 below the LM, a gap smaller than the spread of either over 3 seeds. With 10 it is
+  ahead, 0.632 against 0.523. The LM leads by 0.06 at 50 and with 6 proposals, where the
+  spreads are 0.10 to 0.16. Most of the lead over random search comes from climbing, not
+  from the LM.
+- **Black-box search can solve the rings.** With 6 proposals of 25, ES seed 1 reaches
+  0.964, near the LM's best seeds at 0.983 and 0.976.
+- **Where the network has to grow, the LM is far ahead.** From the 1-hidden-unit start,
+  the ES stays at 0.575 with one proposal and 0.591 with six, the level of random search
+  and of backprop (0.617): one unit cannot separate the rings, whatever its weights.
+  With 6 proposals the LM grew the network in every seed and reached 0.897.
+
 ## How the language model was used
 
 - **Final runs:** the optimizer calls `openai/gpt-5.5` through litellm, for every LM run
@@ -495,7 +552,8 @@ What these results do not show:
   run before the final set. It is not part of the results.
 - **Inside the sandbox:** the agent writes Python snippets that run there, and calls
   `propose`, `evaluate` and `submit` as host tools.
-- **No LM in the baselines:** random search and backprop call no language model.
+- **No LM in the baselines:** random search, the evolution strategy and backprop call
+  no language model.
 
 On Apple silicon the sandbox runs in a microVM where the agent cannot import Keras. Its
 snippets work with NumPy and call the host tools, which build and run the network on the
@@ -525,6 +583,9 @@ for s in 0 1 2; do uv run python run_random_search.py --budget 50 --seed $s; don
 for s in 0 1 2; do uv run python run_random_search.py --budget 25 --seed $s --hidden 1; done
 for h in 1 2 3 4; do for s in 0 1 2; do uv run python run_backprop.py --seed $s --hidden $h; done; done
 for h in 8 1; do for s in 0 1 2; do uv run python run_random_search.py --budget 25 --seed $s --hidden $h --proposals 6; done; done
+for b in 10 25 50; do for s in 0 1 2; do uv run python run_random_search.py --strategy es --budget $b --seed $s; done; done
+for s in 0 1 2; do uv run python run_random_search.py --strategy es --budget 25 --seed $s --hidden 1; done
+for h in 8 1; do for s in 0 1 2; do uv run python run_random_search.py --strategy es --budget 25 --seed $s --hidden $h --proposals 6; done; done
 ```
 
 The LM runs need `OPENAI_API_KEY`. `run_rlm.py` reads the key variable of the model's
@@ -567,5 +628,5 @@ docker run --rm -it --privileged --env OPENAI_API_KEY -v "$PWD":/work -w /work -
 ```
 
 Measured in that container on an Intel Mac: the install takes about 6 minutes, the tests
-of this folder about 12, a baseline run 30 seconds to 2 minutes, and all the baselines
-about 30 minutes. Importing Synalinks takes 15 to 35 seconds of each command.
+of this folder about 12, a baseline run 30 seconds to 2 minutes, all the baselines
+about 30 minutes, and the 18 evolution strategy runs about 20 more. Importing Synalinks takes 15 to 35 seconds of each command.

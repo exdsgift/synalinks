@@ -485,6 +485,24 @@ class ReportTest(testing.TestCase):
         self.assertNotIn("## Proposals", text)
         self.assertFalse((results / "proposals.png").exists())
 
+    def test_the_es_is_set_against_the_lm_and_leaves_the_registered_verdicts(self):
+        es = dict(es_b25=[0.7] * 3, es_k6_b25=[steps(0.50, 0.60)] * 3)
+        results = self._results(**CRITERION_RUNS, **ITERATING_RUNS, **es)
+
+        text = self._report(results)
+
+        self.assertIn("| (1+1)-ES, budget 25 | 3 | 0.700 ± 0.000 |", text)
+        self.assertIn("| (1+1)-ES, budget 25, 6 proposals | 0.500 |", text)
+        self.assertIn("| budget 25 | 0.800 | 0.700 | +0.100 |", text)
+        self.assertIn("| budget 25, 6 proposals | 0.800 | 0.600 | +0.200 |", text)
+        # LM budget 0 has no ES counterpart.
+        self.assertNotIn("| budget 0 |", text)
+        self.assertIn("Budget 25 minus random search 25: +0.200", text)
+        self.assertIn("Proposal 6 minus random search: +0.260", text)
+
+    def test_the_es_section_is_left_out_without_es_runs(self):
+        self.assertNotIn("(1+1)-ES", self._report(**CRITERION_RUNS))
+
     def test_a_trajectory_of_several_proposals_is_reviewed_by_proposal(self):
         results = self._results(**ITERATING_RUNS)
         (results / "trajectories").mkdir()
