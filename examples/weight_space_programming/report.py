@@ -6,7 +6,9 @@
 the registered success criterion, the size of the networks the LM runs kept, the verdict
 on the growth criterion, the runs with several proposals and the verdicts on their two
 criteria, and the code snippets of the trajectories flagged for manual review.
-`accuracy.png`, `cost.png` and `proposals.png` are written next to it. A condition
+A section compares each LM condition with the (1+1)-ES of the same evaluations and
+start, with no threshold. `accuracy.png`, `cost.png` and `proposals.png` are written next
+to it. A condition
 without a result file is left out; the registered verdict needs LM budgets 0 and 25 and
 random search 25, and the growth verdict needs the LM at budget 25, random search 25 and
 backprop on the 1-hidden-unit start. Criterion A of the proposals needs the LM and random
@@ -48,8 +50,16 @@ CONDITIONS = {
     "backprop_h2": "Backprop, 2 hidden units",
     "backprop_h3": "Backprop, 3 hidden units",
     "backprop_h4": "Backprop, 4 hidden units",
+    # A declared extra, added after every criterion: a search that climbs, without LM.
+    "es_b10": "(1+1)-ES, budget 10",
+    "es_b25": "(1+1)-ES, budget 25",
+    "es_b50": "(1+1)-ES, budget 50",
+    "es_h1_b25": "(1+1)-ES, 1 hidden unit, budget 25",
+    "es_k6_b25": "(1+1)-ES, budget 25, 6 proposals",
+    "es_h1_k6_b25": "(1+1)-ES, 1 hidden unit, budget 25, 6 proposals",
 }
-COLORS = {"rlm": "#257de0", "random": "#f47230", "backprop": "#00b894"}  # by family
+# By family.
+COLORS = {"rlm": "#257de0", "random": "#f47230", "es": "#8e44ad", "backprop": "#00b894"}
 SEEDS = 3  # per condition of the criterion
 MARGIN = 0.10  # accuracy points that budget 25 must gain over budget 0
 CRITERION = (
@@ -77,10 +87,10 @@ SOLVING_CRITERION = (
     f"accuracy is ≥ the mean of backprop + {MARGIN:.2f} and > random search "
     f"({PROPOSALS} proposals of 25), {SEEDS} seeds each"
 )
-# Per start: the LM, random search, backprop.
+# Per start: the LM, random search, the (1+1)-ES, backprop.
 STARTS = {
-    "8 hidden units": ("rlm_k6_b25", "random_k6_b25", "backprop"),
-    "1 hidden unit": ("rlm_h1_k6_b25", "random_h1_k6_b25", "backprop_h1"),
+    "8 hidden units": ("rlm_k6_b25", "random_k6_b25", "es_k6_b25", "backprop"),
+    "1 hidden unit": ("rlm_h1_k6_b25", "random_h1_k6_b25", "es_h1_k6_b25", "backprop_h1"),
 }
 FLAGGED = ("grad", "lstsq", "optimize", "fit(", "epoch")  # in a snippet, any case
 
@@ -267,12 +277,12 @@ def solving_verdict(runs):
 
 def proposal_sections(runs):
     """The section of the runs with several proposals, or nothing when there are none."""
-    if not any(key in runs for keys in STARTS.values() for key in keys[:2]):
+    if not any(key in runs for keys in STARTS.values() for key in keys[:-1]):
         return ""
     rows = [
         [CONDITIONS[key], *(f"{m:.3f}" for m in proposal_means(runs[key]))]
         for keys in STARTS.values()
-        for key in keys[:2]
+        for key in keys[:-1]
         if key in runs
     ]
     header = ["Condition", *(str(n) for n in range(1, PROPOSALS + 1))]
@@ -295,6 +305,28 @@ Criterion: {ITERATING_CRITERION}.
 Criterion: {SOLVING_CRITERION}.
 
 {solving_verdict(runs)}
+
+"""
+
+
+def es_section(runs):
+    """The LM minus the (1+1)-ES of the same evaluations and start, or nothing."""
+    rows = []
+    for key in runs:
+        es = "es" + key.removeprefix("rlm")
+        if key.startswith("rlm") and es in runs:
+            lm, other = (mean(r["test_accuracy"] for r in runs[k]) for k in (key, es))
+            tag = CONDITIONS[key].removeprefix("LM, ")
+            rows.append([tag, f"{lm:.3f}", f"{other:.3f}", f"{lm - other:+.3f}"])
+    if not rows:
+        return ""
+    header = ["Condition", "LM", "(1+1)-ES", "LM minus ES"]
+    return f"""## Against the (1+1)-ES
+
+A declared extra, added after every criterion was fixed, with no threshold: the mean test
+accuracy of each LM condition next to the (1+1)-ES with the same evaluations and start.
+
+{table(header, rows)}
 
 """
 
@@ -361,7 +393,7 @@ Criterion: {CRITERION}.
 
 {verdict(runs)}
 
-{growth_sections(runs)}{proposal_sections(runs)}## Snippets flagged for manual review
+{growth_sections(runs)}{proposal_sections(runs)}{es_section(runs)}## Snippets flagged for manual review
 
 Snippets that contain {flagged}, in any case.
 
@@ -434,7 +466,7 @@ def plot_proposals(runs, path):
         ax.grid(color="#e5e5e5")
         ax.set_axisbelow(True)
         ax.spines[["top", "right"]].set_visible(False)
-        for key in keys[:2]:
+        for key in keys[:-1]:
             if key not in runs:
                 continue
             color = COLORS[key.split("_")[0]]
@@ -444,8 +476,8 @@ def plot_proposals(runs, path):
             ax.plot(
                 steps, proposal_means(runs[key]), color=color, marker="o", linewidth=2
             )
-        if keys[2] in runs:
-            level = mean(r["test_accuracy"] for r in runs[keys[2]])
+        if keys[-1] in runs:
+            level = mean(r["test_accuracy"] for r in runs[keys[-1]])
             ax.axhline(level, color=COLORS["backprop"], linestyle="--", linewidth=2)
         ax.set_xticks(steps)
     axes[0].set_ylabel("Test accuracy")
@@ -453,13 +485,14 @@ def plot_proposals(runs, path):
     labels = {
         "rlm": "LM",
         "random": "Random search",
+        "es": "(1+1)-ES",
         "backprop": "Backprop",
     }
     handles = [
         plt.Line2D([], [], color=COLORS[family], linewidth=2, label=label)
         for family, label in labels.items()
     ]
-    fig.legend(handles=handles, loc="lower center", ncol=3, frameon=False)
+    fig.legend(handles=handles, loc="lower center", ncol=len(labels), frameon=False)
     fig.tight_layout(rect=(0, 0.08, 1, 1))
     save(fig, path)
 
@@ -470,7 +503,7 @@ def main(results=RESULTS):
         raise SystemExit(f"No result file in {results}.")
     plot_accuracy(runs, results / "accuracy.png")
     plot_cost(runs, results / "cost.png")
-    if any(key in runs for keys in STARTS.values() for key in keys[:2]):
+    if any(key in runs for keys in STARTS.values() for key in keys[:-1]):
         plot_proposals(runs, results / "proposals.png")
     path = results / "summary.md"
     path.write_text(summary(runs, (results / "trajectories").glob("*.json")))
