@@ -1,6 +1,6 @@
 # 27: An LM-free evolution strategy baseline
 
-Type: task (AFK). Status: protocol fixed 2026-12-09, before any run.
+Type: task (AFK). Status: done, merged as exdsgift/synalinks#12 on 2026-12-09 (protocol fixed the same day, before any run).
 
 ## Question
 
