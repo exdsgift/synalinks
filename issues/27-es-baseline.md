@@ -29,3 +29,14 @@ budget?
 - **What would change the claim:** if the ES mean at budget 25 (or with 6 proposals) is
   at least the LM's, the READMEs say that the LM does not beat a simple black-box search
   at equal budget, and the "In short" summary drops any claim to the contrary.
+
+## Outcome (2026-12-09)
+
+Ran on `dd18e7fe` in Docker, 18 runs, about 20 minutes; results and READMEs in
+`c753ae6a`, exdsgift/synalinks#12. Mean test accuracy, LM against ES: budget 10 0.523
+vs 0.632; 25 0.717 vs 0.687; 50 0.805 vs 0.745; 1 hidden unit 25 0.656 vs 0.575;
+6 proposals 0.894 vs 0.833; 1 hidden unit, 6 proposals 0.897 vs 0.591. The clause
+"ES at least the LM" did not trigger at 25 or with 6 proposals, but the gaps on the
+default start are within the spread of 3 seeds, and the ES is ahead at 10: the READMEs
+say so. The LM's clear lead is on the 1-hidden-unit start, where the ES cannot grow the
+network. A rerun of `es_b25_s0` is identical apart from timings.

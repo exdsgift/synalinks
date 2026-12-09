@@ -55,6 +55,7 @@ Tickets 10-24 in [issues/](issues/), one file each, with **Lands in** (pull requ
 - [Original contributions beyond the core](issues/09-original-contributions.md): no agent-written text across proposals, `description` user-only (amends 05); patches, `probe` and history of attempts cut in Stage 8.
 - [Test strategy: unit, functional and smoke tests](issues/07-test-strategy.md): per-component unit list, scripted-LM functional `fit()` on XOR, pilot run as smoke test (Stage 8); Linux container locally + fork CI.
 - [Experiment design: task, baselines, metrics, reproducibility](issues/08-experiment-design.md): synthetic prior-free classifier, MLP <300 params, train/val/test split; one proposal per run, budgets 0/25 × 3 seeds (10 after the pilot if the cap allows); random search (`_search` subclass, Must) and JAX-backprop baselines; parameters fixed in Stage 9 (D3); cap checked before each run; pre-registered ≥10-point criterion; packaged in `examples/weight_space_programming/`.
+- [27: An LM-free evolution strategy baseline](issues/27-es-baseline.md): (1+1)-ES, protocol fixed before the runs; within 0.03-0.06 of the LM on the default start (ahead at budget 10), far behind where the network must grow (0.591 vs 0.897); exdsgift/synalinks#12.
 
 ## Not yet specified
 
