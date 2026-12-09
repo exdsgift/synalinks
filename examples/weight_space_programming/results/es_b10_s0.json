@@ -1,0 +1,29 @@
+{
+  "budget": 10,
+  "seed": 0,
+  "test_accuracy": 0.6309999823570251,
+  "start_parameters": 42,
+  "parameters": 42,
+  "layer_widths": [
+    8,
+    2
+  ],
+  "agent_turns": 0,
+  "code_executions": 0,
+  "evaluations_used": 10,
+  "rejected_candidates": 0,
+  "failed_proposals": 0,
+  "evaluate_seconds": [
+    0.6204200249999872,
+    0.584829778000028,
+    0.5479399690000264,
+    0.456259364999994,
+    0.4514925940000012,
+    0.45887521800000286,
+    0.48741755700001477,
+    0.5706643820000181,
+    0.4918305809999879,
+    0.4870051429999762
+  ],
+  "wall_seconds": 12.317879333000008
+}

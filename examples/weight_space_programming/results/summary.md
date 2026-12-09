@@ -22,6 +22,12 @@
 | Backprop, 2 hidden units | 3 | 0.757 ± 0.005 | s0 0.756, s1 0.752, s2 0.762 |
 | Backprop, 3 hidden units | 3 | 0.935 ± 0.018 | s0 0.938, s1 0.952, s2 0.916 |
 | Backprop, 4 hidden units | 3 | 0.958 ± 0.001 | s0 0.959, s1 0.957, s2 0.959 |
+| (1+1)-ES, budget 10 | 3 | 0.632 ± 0.106 | s0 0.631, s1 0.738, s2 0.526 |
+| (1+1)-ES, budget 25 | 3 | 0.687 ± 0.056 | s0 0.680, s1 0.747, s2 0.635 |
+| (1+1)-ES, budget 50 | 3 | 0.745 ± 0.106 | s0 0.825, s1 0.784, s2 0.625 |
+| (1+1)-ES, 1 hidden unit, budget 25 | 3 | 0.575 ± 0.054 | s0 0.516, s1 0.589, s2 0.621 |
+| (1+1)-ES, budget 25, 6 proposals | 3 | 0.833 ± 0.163 | s0 0.884, s1 0.964, s2 0.651 |
+| (1+1)-ES, 1 hidden unit, budget 25, 6 proposals | 3 | 0.591 ± 0.063 | s0 0.519, s1 0.634, s2 0.621 |
 
 The standard deviation is the sample one (ddof = 1).
 
@@ -95,6 +101,24 @@ Criterion: mean test accuracy of budget 25 ≥ budget 0 + 0.10 and > random sear
 | Random search, 1 hidden unit, budget 25, 6 proposals | s0 | 1, 2 | 7 → 7 |
 | Random search, 1 hidden unit, budget 25, 6 proposals | s1 | 1, 2 | 7 → 7 |
 | Random search, 1 hidden unit, budget 25, 6 proposals | s2 | 1, 2 | 7 → 7 |
+| (1+1)-ES, budget 10 | s0 | 8, 2 | 42 → 42 |
+| (1+1)-ES, budget 10 | s1 | 8, 2 | 42 → 42 |
+| (1+1)-ES, budget 10 | s2 | 8, 2 | 42 → 42 |
+| (1+1)-ES, budget 25 | s0 | 8, 2 | 42 → 42 |
+| (1+1)-ES, budget 25 | s1 | 8, 2 | 42 → 42 |
+| (1+1)-ES, budget 25 | s2 | 8, 2 | 42 → 42 |
+| (1+1)-ES, budget 50 | s0 | 8, 2 | 42 → 42 |
+| (1+1)-ES, budget 50 | s1 | 8, 2 | 42 → 42 |
+| (1+1)-ES, budget 50 | s2 | 8, 2 | 42 → 42 |
+| (1+1)-ES, 1 hidden unit, budget 25 | s0 | 1, 2 | 7 → 7 |
+| (1+1)-ES, 1 hidden unit, budget 25 | s1 | 1, 2 | 7 → 7 |
+| (1+1)-ES, 1 hidden unit, budget 25 | s2 | 1, 2 | 7 → 7 |
+| (1+1)-ES, budget 25, 6 proposals | s0 | 8, 2 | 42 → 42 |
+| (1+1)-ES, budget 25, 6 proposals | s1 | 8, 2 | 42 → 42 |
+| (1+1)-ES, budget 25, 6 proposals | s2 | 8, 2 | 42 → 42 |
+| (1+1)-ES, 1 hidden unit, budget 25, 6 proposals | s0 | 1, 2 | 7 → 7 |
+| (1+1)-ES, 1 hidden unit, budget 25, 6 proposals | s1 | 1, 2 | 7 → 7 |
+| (1+1)-ES, 1 hidden unit, budget 25, 6 proposals | s2 | 1, 2 | 7 → 7 |
 
 ## Growth verdict
 
@@ -114,8 +138,10 @@ Mean test accuracy after each proposal, over the seeds of the condition.
 | --- | --- | --- | --- | --- | --- | --- |
 | LM, budget 25, 6 proposals | 0.725 | 0.749 | 0.855 | 0.864 | 0.865 | 0.894 |
 | Random search, budget 25, 6 proposals | 0.537 | 0.606 | 0.646 | 0.676 | 0.720 | 0.737 |
+| (1+1)-ES, budget 25, 6 proposals | 0.687 | 0.748 | 0.828 | 0.839 | 0.833 | 0.833 |
 | LM, 1 hidden unit, budget 25, 6 proposals | 0.758 | 0.780 | 0.886 | 0.897 | 0.897 | 0.897 |
 | Random search, 1 hidden unit, budget 25, 6 proposals | 0.583 | 0.583 | 0.583 | 0.583 | 0.583 | 0.583 |
+| (1+1)-ES, 1 hidden unit, budget 25, 6 proposals | 0.575 | 0.591 | 0.591 | 0.591 | 0.591 | 0.591 |
 
 ![Test accuracy by number of proposals](proposals.png)
 
@@ -140,6 +166,20 @@ Criterion: on the 1-hidden-unit start, the kept network after proposal 6 has mor
 - Proposal 6 minus random search: +0.314 (needs > 0)
 
 Reported apart, with no verdict: the mean is 0.897, below 0.90.
+
+## Against the (1+1)-ES
+
+A declared extra, added after every criterion was fixed, with no threshold: the mean test
+accuracy of each LM condition next to the (1+1)-ES with the same evaluations and start.
+
+| Condition | LM | (1+1)-ES | LM minus ES |
+| --- | --- | --- | --- |
+| budget 10 | 0.523 | 0.632 | -0.109 |
+| budget 25 | 0.717 | 0.687 | +0.029 |
+| budget 50 | 0.805 | 0.745 | +0.061 |
+| 1 hidden unit, budget 25 | 0.656 | 0.575 | +0.081 |
+| budget 25, 6 proposals | 0.894 | 0.833 | +0.061 |
+| 1 hidden unit, budget 25, 6 proposals | 0.897 | 0.591 | +0.306 |
 
 ## Snippets flagged for manual review
 

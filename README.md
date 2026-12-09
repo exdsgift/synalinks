@@ -6,11 +6,14 @@ This fork is a submission to the
 **In short.** Accuracies are on held-out test rows, as means over 3 seeds, with the LM on
 `openai/gpt-5.5`. Each success criterion was committed before its runs.
 - **The evaluations help.** On a task whose fields mean nothing, 25 evaluations take the
-  agent from 0.504, chance level, to 0.717. Random search with the same 25 stays at 0.537.
+  agent from 0.504, chance level, to 0.717. Random search with the same 25 stays at 0.537,
+  but a (1+1)-ES that climbs reaches 0.687: on this start the LM's lead over a simple
+  black-box search is within the spread of 3 seeds.
 - **Several proposals grow a network until it solves the task.** With 6 proposals in one
   `fit`, the default start goes from 0.725 to 0.894, and 2 of 3 seeds end at 0.983 and
   0.976, above backprop's 0.970. From a start too small for the task, the agent grew the
-  network in 3 of 3 seeds, to 0.897, where backprop stays at 0.617.
+  network in 3 of 3 seeds, to 0.897, where backprop stays at 0.617 and the (1+1)-ES,
+  which cannot change the architecture, at 0.591.
 - **The network it writes can be read.** The agent draws a polygon around the inner
   ring: each ReLU unit is one side, and growing the network adds sides.
 - **A network can replace a `Decision`.** On a medical dataset, a network written from
@@ -76,6 +79,10 @@ every other command, the language model runs included.
 | LM, 1-hidden-unit start, budget 25 (extra) | 3 | 0.656 ± 0.054 | s0 0.718, s1 0.626, s2 0.624 |
 | Random search, 1-hidden-unit start, budget 25 (extra) | 3 | 0.583 ± 0.053 | s0 0.522, s1 0.610, s2 0.616 |
 | Backprop, 1-hidden-unit start (extra) | 3 | 0.617 ± 0.002 | s0 0.618, s1 0.617, s2 0.615 |
+| (1+1)-ES, budget 10 (extra) | 3 | 0.632 ± 0.106 | s0 0.631, s1 0.738, s2 0.526 |
+| (1+1)-ES, budget 25 (extra) | 3 | 0.687 ± 0.056 | s0 0.680, s1 0.747, s2 0.635 |
+| (1+1)-ES, budget 50 (extra) | 3 | 0.745 ± 0.106 | s0 0.825, s1 0.784, s2 0.625 |
+| (1+1)-ES, 1-hidden-unit start, budget 25 (extra) | 3 | 0.575 ± 0.054 | s0 0.516, s1 0.589, s2 0.621 |
 
 The success criterion was fixed before the runs, and it is **met**:
 - budget 25 is +0.213 above budget 0, where at least +0.10 was required;
@@ -83,17 +90,19 @@ The success criterion was fixed before the runs, and it is **met**:
 
 The 9 LM runs of the registered set cost $1.47. The extras were added afterwards: budget 50
 and random search 50, and a growth set on a start too small to solve the task, which has
-its own criterion and does **not** meet it. The 6 extra LM runs cost $1.38.
+its own criterion and does **not** meet it. The 6 extra LM runs cost $1.38. Last came a
+(1+1)-ES, a search that climbs, with no LM and no threshold: it comes within 0.03 to 0.06
+of the LM on the default start, and is ahead at budget 10.
 
 **Several proposals per run.** Every run above makes one proposal. In a last set the
 optimizer makes 6 in one `fit`, each from the best network so far, with 25 evaluations
 each, on both starts. Its two criteria were committed before its runs, and both are
 **met**:
 
-| Start | After proposal 1 | After proposal 6 | Random search, 6 × 25 | Backprop |
-| --- | --- | --- | --- | --- |
-| Default, 8 hidden units | 0.725 | 0.894 | 0.737 | 0.970 |
-| 1 hidden unit | 0.758 | 0.897 | 0.583 | 0.617 |
+| Start | After proposal 1 | After proposal 6 | Random search, 6 × 25 | (1+1)-ES, 6 × 25 (extra) | Backprop |
+| --- | --- | --- | --- | --- | --- |
+| Default, 8 hidden units | 0.725 | 0.894 | 0.737 | 0.833 | 0.970 |
+| 1 hidden unit | 0.758 | 0.897 | 0.583 | 0.591 | 0.617 |
 
 - From the default start, proposal 6 is +0.170 above proposal 1 and +0.158 above random
   search, where +0.10 was required for each. Backprop stays 0.076 ahead.
