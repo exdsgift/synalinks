@@ -515,6 +515,23 @@ class TestTrainer(testing.TestCase):
         self.assertAlmostEqual(logs["val_reward"], 1 - 1 / len(y_val))
         self.assertEqual(program.get_metrics_result(), before)
 
+    async def test_the_first_measure_keeps_what_the_step_spent(self):
+        """The compiled metrics are built by the first update, which may be a measure:
+        it must not move their baselines past the tokens the proposal just spent."""
+        program = await program_test()
+        program.compile(
+            optimizer=optimizers.random_few_shot.RandomFewShot(),
+            reward=rewards.ExactMatch(in_mask=["answer"]),
+            metrics=[metrics.OptimizerTotalTokens()],
+        )
+        (_, _), (x_val, y_val) = load_test_data()
+        program.reset_metrics()  # as `fit` does when the epoch starts
+        (language_model,) = metrics.metrics_utils.language_models(program)
+        language_model.optimizer_cumulated_tokens += 7
+        await program.optimizer.measure(x_val, y_val, y_val)
+        result = await program.compute_metrics(x_val, y_val, y_val)
+        self.assertEqual(result["optimizer_total_tokens"], 7)
+
     async def test_fit_without_validation_data_says_why(self):
         program = await program_test()
         program.compile(

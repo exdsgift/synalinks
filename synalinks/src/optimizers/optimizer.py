@@ -743,6 +743,10 @@ class Optimizer(SynalinksSaveable):
         Returns:
             (dict): The validation logs.
         """
+        compiled = self.program._compile_metrics
+        if compiled is not None and not compiled.built:
+            # Built before the snapshot, or its metrics would lose their baselines.
+            compiled.build(y[0], y_pred[0])
         metrics = []
         for metric in self.program.metrics:
             metrics.extend(getattr(metric, "metrics", None) or [metric])
@@ -757,7 +761,6 @@ class Optimizer(SynalinksSaveable):
         try:
             if rewards is None:
                 rewards = await self.program.compute_reward(x=x, y=y, y_pred=y_pred)
-            compiled = self.program._compile_metrics
             if compiled is not None:
                 compiled.reset_state()
                 await compiled.update_state_batch(
