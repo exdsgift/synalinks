@@ -1132,8 +1132,11 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
         change from `evaluate` or `assign_candidate` takes effect on the next
         call; runs `predict`; decodes (an `int` regression field is rounded to
         the nearest integer); returns
-        `JsonDataModel(json=..., schema=self.schema, name=self.name)`. With
-        `training=True` appends `{"inputs", "outputs", "reward": None}` to
+        `JsonDataModel(json=..., schema=self.schema, name=self.name)`. Returns
+        `None`, a missing prediction that scores 0, when the input is missing
+        or an output is not finite: finite weights can still overflow on an
+        input. With `training=True` appends
+        `{"inputs", "outputs", "reward": None, "sample"}` to
         `current_predictions`, as `PythonSynthesis` does.
     *   `compute_output_spec`: `SymbolicDataModel(schema=self.schema)`.
     *   `get_config` / `from_config`: architecture and weights read from the
@@ -1233,7 +1236,9 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
     the description is the state variable's description; program
     `save`/`load` round trip restores identical records, and the first call
     after `load` validates through `build_network` (spy); `get_config` /
-    `from_config` round trip; `training=True` appends one prediction.
+    `from_config` round trip; `training=True` appends one prediction, with
+    the index of its sample; a missing input and an output that overflows
+    each give `None` and append nothing.
 
 ##### 11. `docs/Synalinks API/Modules API/Neural Modules/index.md` and `docs/Synalinks API/Modules API/Neural Modules/NeuralNetwork module.md` (Create), `docs/Synalinks API/Modules API/index.md` (Modify) — Should
 

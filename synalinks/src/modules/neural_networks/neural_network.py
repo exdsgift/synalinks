@@ -8,6 +8,7 @@ from synalinks.src.backend import Field
 from synalinks.src.backend import JsonDataModel
 from synalinks.src.backend import SymbolicDataModel
 from synalinks.src.backend import Trainable
+from synalinks.src.backend.common.op_scope import SAMPLE_INDEX
 from synalinks.src.modules.decision_models.decision_model import _resolve_ref
 from synalinks.src.modules.module import Module
 from synalinks.src.modules.neural_networks import keras_adapter
@@ -120,6 +121,7 @@ class NeuralNetwork(Module):
             data model. One enum field makes a classification, where the output
             unit i stands for the i-th allowed value. Only `int` and `float`
             fields make a regression, with one output unit per field.
+            The module outputs `None` when an output unit is not finite.
             If not provided, use the `schema` argument.
         schema (dict): The output JSON schema.
             If not provided, use the `data_model` to infer it.
@@ -203,6 +205,8 @@ class NeuralNetwork(Module):
         )
 
     async def call(self, inputs, training=False):
+        if not inputs:
+            return None
         data = inputs.get_json()
         features = np.array([[data[name] for name in self._features]], dtype=np.float32)
         architecture = self.state.get("architecture")
@@ -214,10 +218,19 @@ class NeuralNetwork(Module):
             self._built_architecture = architecture
         else:
             keras_adapter.set_weights(self._model, weights)
-        outputs = self._decode(keras_adapter.predict(self._model, features)[0])
+        raw_outputs = keras_adapter.predict(self._model, features)[0]
+        if not np.isfinite(raw_outputs).all():
+            # Finite weights can still overflow on an input: no prediction, reward 0.
+            return None
+        outputs = self._decode(raw_outputs)
         if training:
             self.state.get("current_predictions").append(
-                {"inputs": {**data}, "outputs": {**outputs}, "reward": None}
+                {
+                    "inputs": {**data},
+                    "outputs": {**outputs},
+                    "reward": None,
+                    "sample": SAMPLE_INDEX.get(),
+                }
             )
         return JsonDataModel(json=outputs, schema=self.schema, name=self.name)
 

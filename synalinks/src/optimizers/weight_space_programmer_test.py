@@ -54,6 +54,11 @@ class Estimate(DataModel):
     value: float
 
 
+class Count(DataModel):
+    a: int
+    b: int
+
+
 class Other(Trainable):
     note: str = ""
 
@@ -500,6 +505,26 @@ class WeightSpaceProgrammerEvaluateTest(testing.TestCase):
         self.assertEqual(results[1], {"error": "evaluation budget exhausted"})
         self.assertEqual(seen["after"], HALF)
         self.assertEqual(optimizer.evaluations_used, 1)
+
+    async def test_a_candidate_that_overflows_loses_its_rows_and_not_the_step(self):
+        results = []
+
+        async def script(optimizer, state):
+            # Finite weights that overflow on the first row and answer 0, 0 on the second.
+            candidate = await optimizer._propose(*_network([[3e38, 0], [3e38, 1]]))
+            results.append(await optimizer._evaluate(candidate["candidate_id"]))
+            return candidate["candidate_id"]
+
+        program, _ = await _program(optimizer=Scripted(script), data_model=Count)
+        x = np.array([Point(x=2, y=2), Point(x=0, y=0)], dtype="object")
+        y = np.array([Count(a=1, b=1), Count(a=0, b=0)], dtype="object")
+
+        history = await program.fit(
+            x=x, y=y, validation_data=(x, y), batch_size=2, epochs=1, verbose=0
+        )
+
+        self.assertEqual(results, [{"reward": 0.5}])
+        self.assertEqual(history.history["val_reward"], [0.5])
 
     async def test_evaluate_seconds_records_each_program_run(self):
         async def script(optimizer, state):

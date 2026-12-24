@@ -179,6 +179,40 @@ class NeuralNetworkTest(testing.TestCase):
         self.assertEqual(result.get_json(), {"count": 3, "ratio": 0.25})
         self.assertIsInstance(result.get("count"), int)
 
+    async def test_an_overflow_is_a_missing_prediction(self):
+        # The weights are finite, and so is the output on zeros: only an input shows it.
+        huge = _linear([3e38, 0], [0, 1])
+        for data_model in (Label, Estimate):
+            with self.subTest(data_model=data_model.__name__):
+                network = NeuralNetwork(model=huge, data_model=data_model, name="nn")
+                inputs = Input(data_model=Features)
+                outputs = await network(inputs)
+                program = Program(inputs=inputs, outputs=outputs, name="program")
+
+                self.assertIsNone(await program(Features(x=10.0, y=0.0), training=True))
+                self.assertEqual(network.state.get("current_predictions"), [])
+                self.assertIsNotNone(await program(Features(x=0.0, y=1.0)))
+
+    async def test_a_prediction_names_its_sample_when_another_is_missing(self):
+        network = NeuralNetwork(
+            model=_linear([3e38, 0], [0, 1]), data_model=Label, name="nn"
+        )
+        inputs = Input(data_model=Features)
+        program = Program(inputs=inputs, outputs=await network(inputs), name="program")
+
+        await program.predict_on_batch(
+            [Features(x=10.0, y=0.0), Features(x=0.0, y=1.0)], training=True
+        )
+
+        (prediction,) = network.state.get("current_predictions")
+        self.assertEqual(prediction["sample"], 1)
+
+    async def test_a_missing_input_is_a_missing_prediction(self):
+        network = NeuralNetwork(model=_identity_2(), data_model=Label, name="nn")
+        await network(Input(data_model=Features))
+
+        self.assertIsNone(await network(None))
+
     async def test_a_weights_only_change_is_used_without_a_rebuild(self):
         network = NeuralNetwork(model=_identity_2(), data_model=Label, name="nn")
         inputs = Input(data_model=Features)
@@ -319,6 +353,7 @@ class NeuralNetworkTest(testing.TestCase):
                     "inputs": {"x": 0.9, "y": 0.1},
                     "outputs": {"label": "low"},
                     "reward": None,
+                    "sample": None,
                 }
             ],
         )
