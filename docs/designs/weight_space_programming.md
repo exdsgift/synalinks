@@ -1135,7 +1135,9 @@ the Should items. Items 12 and 13 have parts in PR 2 and in PR 3.
         `JsonDataModel(json=..., schema=self.schema, name=self.name)`. Returns
         `None`, a missing prediction that scores 0, when the input is missing
         or an output is not finite: finite weights can still overflow on an
-        input. With `training=True` appends
+        input. A missing input that comes before the build returns `None` from
+        `__call__` and leaves the build to the next input. With
+        `training=True` appends
         `{"inputs", "outputs", "reward": None, "sample"}` to
         `current_predictions`, as `PythonSynthesis` does.
     *   `compute_output_spec`: `SymbolicDataModel(schema=self.schema)`.

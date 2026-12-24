@@ -192,6 +192,12 @@ class NeuralNetwork(Module):
     def output_schema(self):
         return self.schema
 
+    async def __call__(self, inputs, *args, **kwargs):
+        if inputs is None and not self.built:
+            # No schema to build from: the first real input builds the network.
+            return None
+        return await super().__call__(inputs, *args, **kwargs)
+
     async def build(self, inputs):
         self._input_schema = inputs.get_schema()
         self._features = _features(self._input_schema)

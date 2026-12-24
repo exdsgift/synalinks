@@ -213,6 +213,13 @@ class NeuralNetworkTest(testing.TestCase):
 
         self.assertIsNone(await network(None))
 
+    async def test_a_missing_first_input_leaves_the_build_to_the_next_one(self):
+        network = NeuralNetwork(model=_identity_2(), data_model=Label, name="nn")
+
+        self.assertIsNone(await network(None))
+        self.assertFalse(network.built)
+        self.assertEqual((await network(Features(x=0.9, y=0.1))).get("label"), "low")
+
     async def test_a_weights_only_change_is_used_without_a_rebuild(self):
         network = NeuralNetwork(model=_identity_2(), data_model=Label, name="nn")
         inputs = Input(data_model=Features)
