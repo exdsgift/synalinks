@@ -200,6 +200,23 @@ class ReportTest(testing.TestCase):
         # `backprop_n64` runs hold no rates: they add no row.
         self.assertNotIn("N = 64", text)
 
+    def test_backprop_on_scaled_inputs_has_its_rows_and_leaves_the_verdict_alone(self):
+        # Its accuracy would flip the verdict, which was fixed on the raw inputs.
+        text = self._report(**CRITERION_RUNS, backprop_scaled_n64=[0.95] * 3)
+
+        self.assertIn("**Met.**", text)
+        self.assertIn("Budget 25 minus backprop at N = 64: +0.050", text)
+        self.assertIn(
+            "| Backprop, scaled inputs, N = 64 | 3 | 0.950 ± 0.000 | 0.850 ± 0.000 "
+            "| s0 0.950, s1 0.950, s2 0.950 |",
+            text,
+        )
+        self.assertIn(
+            "Budget 25 minus backprop on scaled inputs at N = 64: -0.050 "
+            "(not in the criterion)",
+            text,
+        )
+
     def test_flagged_snippets_are_listed_per_trajectory(self):
         results = self._results(**CRITERION_RUNS)
         (results / "trajectories").mkdir()

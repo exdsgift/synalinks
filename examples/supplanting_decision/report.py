@@ -27,8 +27,17 @@ CONDITIONS = {
     "rlm_b0_n64": "LM, budget 0, N = 64",
     **{f"rlm_b25_n{n}": f"LM, budget 25, N = {n}" for n in (16, 64, 256)},
     **{f"backprop_n{n}": f"Backprop, N = {n}" for n in (16, 64, 256, 369)},
+    **{
+        f"backprop_scaled_n{n}": f"Backprop, scaled inputs, N = {n}"
+        for n in (16, 64, 256, 369)
+    },
 }
-COLORS = {"rlm": "#257de0", "backprop": "#00b894", "decision": "#f47230"}  # by family
+COLORS = {
+    "rlm_b25": "#257de0",
+    "backprop": "#00b894",
+    "backprop_scaled": "#00614e",
+    "decision": "#f47230",
+}
 MAJORITY = 125 / 200  # the accuracy of always answering "benign" on the test set
 SEEDS = 3  # per condition of the criterion, except the single `Decision` pass
 MARGIN = 0.05  # accuracy points that budget 25 at N = 64 may lose to the `Decision`
@@ -191,12 +200,19 @@ def verdict(runs):
         if met
         else "**Not met**: negative or inconclusive, read the per-seed results."
     )
+    # Added after the runs, so it stands beside the criterion and not in it.
+    scaled = "".join(
+        f"\n- Budget 25 minus backprop on scaled inputs at N = {n}: "
+        f"{lm - mean(r['test_accuracy'] for r in runs[key]):+.3f} (not in the criterion)"
+        for n, lm in ((16, lm16), (64, lm64))
+        if (key := f"backprop_scaled_n{n}") in runs
+    )
     return (
         f"{outcome}\n\n"
         f"- Budget 25 minus backprop at N = 16: {gaps[0]:+.3f} (needs ≥ +0)\n"
         f"- Budget 25 minus backprop at N = 64: {gaps[1]:+.3f} (needs ≥ +0)\n"
         f"- Budget 25 at N = 64 minus the `Decision`: {gaps[2]:+.3f} "
-        f"(needs ≥ -{MARGIN:.2f})"
+        f"(needs ≥ -{MARGIN:.2f}){scaled}"
     )
 
 
@@ -278,10 +294,14 @@ def plot_crossover(runs, path):
     ax.grid(axis="y", color="#e5e5e5")
     ax.set_axisbelow(True)
     ax.spines[["top", "right"]].set_visible(False)
-    for prefix, label in (("rlm_b25", "LM, budget 25"), ("backprop", "Backprop")):
-        keys = [key for key in runs if key.startswith(prefix)]
+    for prefix, label in (
+        ("rlm_b25", "LM, budget 25"),
+        ("backprop", "Backprop"),
+        ("backprop_scaled", "Backprop, scaled inputs"),
+    ):
+        keys = [key for key in runs if key.startswith(f"{prefix}_n")]
         sizes = [runs[key][0]["n"] for key in keys]
-        color = COLORS[prefix.split("_")[0]]
+        color = COLORS[prefix]
         ax.plot(
             sizes,
             [mean(r["test_accuracy"] for r in runs[key]) for key in keys],
@@ -297,7 +317,7 @@ def plot_crossover(runs, path):
             [64] * len(zero),
             [r["test_accuracy"] for r in zero],
             marker="x",
-            color=COLORS["rlm"],
+            color=COLORS["rlm_b25"],
             label="LM, budget 0",
             zorder=3,
         )

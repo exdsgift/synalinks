@@ -1,16 +1,21 @@
 """The gradient-trained reference: Adam on the starting network, under JAX.
 
-    python run_backprop.py --n {16,64,256,369} --seed N
+    python run_backprop.py --n {16,64,256,369} --seed N [--scaled]
 
 It trains on the same rows as the other conditions: `n` labelled rows, half to train
 and half to choose the learning rate (369 is every row outside the test set). It needs
 no language model and no API key. The result goes to
 `results/backprop_n<n>_s<seed>.json`.
+
+`--scaled` maps each feature to 0..1 with the documented range that its description
+gives the agent, and writes `results/backprop_scaled_n<n>_s<seed>.json`. It was added
+after the language model runs: the criterion compares the raw inputs.
 """
 
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -26,6 +31,14 @@ import guards
 
 LEARNING_RATES = (1e-3, 3e-3, 1e-2)
 EPOCHS = 500
+# The (minimum, maximum) that the description of each feature documents, in order.
+RANGES = np.array(
+    [
+        re.search(r"range ([\d.]+) to ([\d.]+)\.$", node["description"]).groups()
+        for node in task.Features.get_schema()["properties"].values()
+    ],
+    dtype="float32",
+)
 RESULTS = Path(__file__).parent / "results"
 
 
@@ -51,10 +64,13 @@ def numpy_weights(seed):
     return [np.array(w, dtype="float32") for w in json.loads(output)]
 
 
-def arrays(split):
+def arrays(split, scaled=False):
     """The features, in the order of `task.Features`, and the label indices."""
     x, y = split
     features = np.array([list(row.get_json().values()) for row in x], dtype="float32")
+    if scaled:
+        low, high = RANGES.T
+        features = (features - low) / (high - low)
     return features, np.array([task.LABELS.index(row.label) for row in y], dtype="int32")
 
 
@@ -62,14 +78,14 @@ def predict(network, features):
     return np.argmax(network.predict(features, verbose=0), axis=1)
 
 
-def main(n, seed, results=RESULTS):
-    path = results / f"backprop_n{n}_s{seed}.json"
+def main(n, seed, scaled=False, results=RESULTS):
+    path = results / f"backprop{'_scaled' if scaled else ''}_n{n}_s{seed}.json"
     if path.exists():
         raise SystemExit(
             f"{path} exists: delete it, or move it to a subfolder of `results/`."
         )
-    train, val = (arrays(split) for split in task.labelled_data(seed, n))
-    x_test, y_test = arrays(task.test_data())
+    train, val = (arrays(split, scaled) for split in task.labelled_data(seed, n))
+    x_test, y_test = arrays(task.test_data(), scaled)
     start = numpy_weights(seed)
     # The architecture only: `set_weights` replaces the jax initialization.
     network = task.starting_network(seed)
@@ -109,5 +125,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--n", type=int, choices=[*task.SIZES, 369], required=True)
     parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--scaled", action="store_true")
     args = parser.parse_args()
-    main(args.n, args.seed)
+    main(args.n, args.seed, args.scaled)
