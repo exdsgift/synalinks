@@ -115,7 +115,7 @@ UCI page.
 
 ## Results
 
-Every condition ran on commit `c7c2de17`, with `openai/gpt-5.5` for the agent and for the
+Every registered condition ran on commit `c7c2de17`, with `openai/gpt-5.5` for the agent and for the
 `Decision`, except one run that was redone on commit `5d58998a` (see
 [The excluded run](#the-excluded-run)). The later commits change the guards, the report,
 this README and `results/`, and none changes a number of a language model run. The
@@ -172,8 +172,8 @@ What the numbers say, and do not say:
   is a tie (0.880 against 0.890), and seed 0 is 0.625 for both.
 - **From N = 64, the agent does not beat a well-fed backprop.** On scaled inputs, backprop
   is level with the agent at N = 64 (0.915 against 0.905 for budget 25 and 0.922 for
-  budget 0) and at N = 256 (0.940 against 0.933). On the raw values it stays below, even
-  with every labelled row there is (0.915).
+  budget 0) and at N = 256 (0.940 against 0.933). On the raw values, every labelled row
+  there is takes it to 0.915, below budget 0 at N = 64 and budget 25 at N = 256.
 - **The gaps of the criterion are small.** +0.018 at N = 64 is about 4 of the 200 test
   rows, with a standard deviation of 0.018 to 0.029 on each side.
 
@@ -193,7 +193,8 @@ run, so it stays out of the criterion and is reported beside it.
 | 256 | 0.933 | 0.913 | 0.940 | −0.007 |
 
 At N = 16 the lead is still mostly seed 2 (0.905 against 0.690), and all three scaled runs
-tie on validation between every rate. The gaps at N = 64 and N = 256 are 1 or 2 of the 200
+tie on validation between every rate: with the best rate on the test set, scaled backprop
+would score 0.762 and the lead would be +0.045. The gaps at N = 64 and N = 256 are 1 or 2 of the 200
 test rows, well within the spread of the seeds: they say that the two are level, not that
 backprop is ahead.
 

@@ -286,8 +286,8 @@ hand-written hypotheses and their evaluation.
   ([`d13e58c2`](https://github.com/exdsgift/synalinks/commit/d13e58c2)), this one 0.717 ± 0.043. At budget 50 the seeds range from 0.718 to 0.955.
 - **Budget 10 is no better than random search**, and below the evolution strategy.
 - **The agent grows networks only a little** (see [Growth](#growth-a-start-too-small-to-solve-the-task)).
-- **Backprop is far ahead** (0.970). The case for this method is a reward without
-  gradients, very few evaluations, or a network that has to be readable, not accuracy.
+- **Backprop is far ahead** (0.970). The case for this method is a network that has to
+  grow or has to be readable, not accuracy.
 
 ## Growth: a start too small to solve the task
 

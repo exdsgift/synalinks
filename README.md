@@ -17,22 +17,25 @@ the LM can change the architecture.*
   the agent from chance level, 0.504, to 0.717, and 6 rounds of them to 0.894.
 - **It grows a network that is too small.** From 1 hidden unit it added units in 3 of 3
   seeds and reached 0.897. The searches that keep the architecture stay near 0.6.
-- **The network can be read.** The agent draws a polygon around the inner ring: each ReLU
-  unit is one side, and growing the network adds sides.
+- **The network can be read.** The four best runs draw a polygon around the inner ring:
+  each ReLU unit is one side, and growing the network adds sides.
 - **A network can replace a `Decision`.** On a medical dataset, a network written from the
-  descriptions of the fields and 64 labelled rows scores 0.905, against 0.945 for the
-  `Decision`. A prediction then costs nothing and takes milliseconds, not $0.014 and 7.5 s.
+  descriptions of the fields and 64 labelled rows scores 0.905, against 0.945 for one run
+  of the `Decision`. A prediction then costs nothing and takes milliseconds, not $0.014
+  and 7.5 s.
 - **Synalinks gained four fixes** found along the way, all merged upstream.
 
-**What it does not show.** Where gradients are available, backprop is as good or better:
-- on the rings it reaches 0.970 from 8 hidden units, and 0.935 from 3, chosen by hand;
-- on the medical dataset it is behind the agent with 16 labelled rows (0.730 against
-  0.807, mostly from one seed) and level with it from 64, once its inputs are scaled;
-- a (1+1)-ES, a simple search that climbs, comes within 0.03 of the agent on the rings
-  with 25 evaluations, which is within the spread of 3 seeds.
+**What it does not show.**
+- **It does not replace backprop where there are gradients.** On the rings, backprop
+  reaches 0.970 from 8 hidden units, and 0.935 from 3, chosen by hand. On the medical
+  dataset, with its inputs scaled, it is behind the agent with 16 labelled rows (0.730
+  against 0.807, mostly from one seed) and level with it from 64.
+- **It is not clearly better than a simple search that climbs**, when the network is large
+  enough from the start. From 8 hidden units a (1+1)-ES is ahead with 10 evaluations
+  (0.632 against 0.523) and within the spread of 3 seeds with 25 (0.687 against 0.717).
 
-The case for this method is a reward without gradients, very few evaluations, or a
-network that has to be readable.
+The case for this method is a network that has to grow or has to be readable, or fields
+whose meaning is known and labels that are few.
 
 ## The approach
 
@@ -84,7 +87,7 @@ network can do the job of an LM call. The dataset is Breast Cancer Wisconsin (Di
 
 | Condition | N = 16 | N = 64 | N = 256 |
 | --- | --- | --- | --- |
-| `Decision`, one LM call per row, no labels | 0.945 | 0.945 | 0.945 |
+| `Decision`, one LM call per row, no labels (1 run) | 0.945 | 0.945 | 0.945 |
 | LM, no evaluation | not run | 0.922 ± 0.003 | not run |
 | LM, 25 evaluations | 0.807 ± 0.158 | 0.905 ± 0.018 | 0.933 ± 0.010 |
 | Backprop, raw inputs | 0.722 ± 0.138 | 0.887 ± 0.029 | 0.913 ± 0.028 |
@@ -146,8 +149,8 @@ Synalinks itself is the prior open-source building block. The branch
   operational metrics that count the optimizer's language models
   ([exdsgift/synalinks#2](https://github.com/exdsgift/synalinks/pull/2)), which upstream
   now counts too, in its own version;
-- a fix to `Optimizer.measure`, which lost the metrics of the first training step. It is
-  in this branch only, for now.
+- a fix to `Optimizer.measure`, which lost the tokens and the cost that the first training
+  step had spent. It is in this branch only, for now.
 
 Four other fixes to upstream code were opened from upstream `main` with a failing test and
 merged there:
