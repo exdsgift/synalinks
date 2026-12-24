@@ -92,6 +92,16 @@ def write_json(path, data):
     path.write_text(json.dumps(data, indent=2))
 
 
+def make_optimizer(model, budget):
+    return synalinks.WeightSpaceProgrammer(
+        language_model=synalinks.LanguageModel(model=model),
+        max_evaluations=budget,
+        max_iterations=task.MAX_ITERATIONS,
+        timeout=task.TIMEOUT,
+        population_size=1,  # each proposal starts from the best network so far
+    )
+
+
 async def main(
     budget,
     seed,
@@ -113,13 +123,7 @@ async def main(
                 f"{leftover} exists: move it into {results / 'excluded'}, "
                 "where the cap still counts it."
             )
-    optimizer = synalinks.WeightSpaceProgrammer(
-        language_model=synalinks.LanguageModel(model=model),
-        max_evaluations=budget,
-        max_iterations=task.MAX_ITERATIONS,
-        timeout=task.TIMEOUT,
-        population_size=1,  # each proposal starts from the best network so far
-    )
+    optimizer = make_optimizer(model, budget)
     started = time.perf_counter()
     accuracy, size, records, trajectories = await task.run(
         optimizer, seed, hidden, proposals

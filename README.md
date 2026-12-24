@@ -17,13 +17,17 @@ the LM can change the architecture.*
   the agent from chance level, 0.504, to 0.717, and 6 rounds of them to 0.894.
 - **It grows a network that is too small.** From 1 hidden unit it added units in 3 of 3
   seeds and reached 0.897. The searches that keep the architecture stay near 0.6.
-- **The network can be read.** The four best runs draw a polygon around the inner ring:
-  each ReLU unit is one side, and growing the network adds sides.
+- **The network can be read.** The four best runs draw a polygon around the inner ring,
+  with one side per ReLU unit, so growing the network adds sides (figure below).
 - **A network can replace a `Decision`.** On a medical dataset, a network written from the
   descriptions of the fields and 64 labelled rows scores 0.905, against 0.945 for one run
   of the `Decision`. A prediction then costs nothing and takes milliseconds, not $0.014
   and 7.5 s.
 - **Synalinks gained four fixes** found along the way, all merged upstream.
+
+![The border that three networks of one run draw between the rings: a square with 4 hidden units, an octagon with 8, a 32-sided polygon close to a circle with 32](examples/weight_space_programming/results/polygons.png)
+
+*One run that starts from 1 hidden unit. The LM wrote every weight of these networks.*
 
 **What it does not show.**
 - **It does not replace backprop where there are gradients.** On the rings, backprop
@@ -116,10 +120,13 @@ In the container, these check the code and the committed results, with no key:
 ```bash
 pytest synalinks/src/modules/neural_networks/ synalinks/src/optimizers/weight_space_programmer_test.py  # about 7 min
 cd examples/weight_space_programming && pytest && python report.py  # about 12 min
+python replay.py rlm_h1_k6_b25_s0  # about 2 min
 ```
 
 `report.py` rebuilds `results/summary.md` and the figures from the committed results, and
-`git status` on the host then shows no change. On Linux or Apple silicon, `uv sync --extra neural`
+`git status` on the host then shows no change. `replay.py` runs the LM run of the figure
+above again, with the recorded messages of the agent in place of the language model, and
+checks every proposal against the record. On Linux or Apple silicon, `uv sync --extra neural`
 and `uv run` also work on the host. The `Rerun` section of each example README gives
 every other command, the language model runs included.
 
@@ -135,8 +142,8 @@ every other command, the language model runs included.
 - **During development:** the author worked with Claude Code. Claude Opus 5.5 drafted the
   design, split it into tickets, reviewed every change and ran the experiments, and Claude
   Sonnet 5.5 and Claude Opus 5.5 sessions implemented the tickets. Claude Opus 5.6 audited
-  the result, fixed what it found and added the scaled baseline. The author made the
-  decisions. Commits carry a `Co-Authored-By` trailer.
+  the result, fixed what it found and added the scaled baseline and the replay. The
+  author made the decisions. Commits carry a `Co-Authored-By` trailer.
 
 ## Prior work and what this adds
 

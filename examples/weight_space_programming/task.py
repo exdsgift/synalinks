@@ -145,20 +145,21 @@ async def _test_accuracy(program, x, y):
     return metrics["reward"]  # the mean of ExactMatch is the accuracy
 
 
-async def run(optimizer, seed, hidden=HIDDEN, proposals=1):
+async def run(optimizer, seed, hidden=HIDDEN, proposals=1, recorder=None):
     """Train the program with `optimizer`, and return its test accuracy, the size of the
     network it keeps next to the one it started from, a record of each proposal and its
     trajectory.
 
     The record of a proposal describes the network kept after it: test accuracy,
     validation reward and size, and the cost and agent turns of the proposal. With
-    `population_size=1` each proposal starts from the best child so far.
+    `population_size=1` each proposal starts from the best child so far. A caller that
+    wants the networks themselves passes its own `recorder`.
     """
     (x_train, y_train), (x_val, y_val), (x_test, y_test) = make_data()
     program = await build_program(seed, hidden)
     start = _size(program)
     program.compile(reward=synalinks.rewards.ExactMatch(), optimizer=optimizer)
-    recorder = Proposals(optimizer)
+    recorder = recorder or Proposals(optimizer)
     # One epoch of one batch is one proposal, and every child is scored on the
     # whole validation split.
     await program.fit(

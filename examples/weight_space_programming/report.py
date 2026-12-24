@@ -1,4 +1,4 @@
-"""Turn every result file into `results/summary.md` and three plots.
+"""Turn every result file into `results/summary.md` and four plots.
 
     python report.py
 
@@ -8,7 +8,7 @@ on the growth criterion, the runs with several proposals and the verdicts on the
 criteria, and the code snippets of the trajectories flagged for manual review.
 A section compares each LM condition with the (1+1)-ES of the same evaluations and
 start, with no threshold. `accuracy.png`, `cost.png` and `proposals.png` are written next
-to it. A condition
+to it, and `polygons.png` when `replay.py` has saved the networks of `GROWING`. A condition
 without a result file is left out; the registered verdict needs LM budgets 0 and 25 and
 random search 25, and the growth verdict needs the LM at budget 25, random search 25 and
 backprop on the 1-hidden-unit start. Criterion A of the proposals needs the LM and random
@@ -24,6 +24,8 @@ import matplotlib
 
 matplotlib.use("Agg")  # no display: the script also runs in a container
 import matplotlib.pyplot as plt
+import numpy as np
+import task
 
 RESULTS = Path(__file__).parent / "results"
 # The conditions in table order, by the file name without its `_s<seed>.json`. Any
@@ -92,6 +94,7 @@ STARTS = {
     "8 hidden units": ("rlm_k6_b25", "random_k6_b25", "es_k6_b25", "backprop"),
     "1 hidden unit": ("rlm_h1_k6_b25", "random_h1_k6_b25", "es_h1_k6_b25", "backprop_h1"),
 }
+GROWING = "rlm_h1_k6_b25_s0"  # the run `polygons.png` draws: 1 unit, then 4, 8 and 32
 FLAGGED = ("grad", "lstsq", "optimize", "fit(", "epoch")  # in a snippet, any case
 
 
@@ -497,6 +500,59 @@ def plot_proposals(runs, path):
     save(fig, path)
 
 
+def answer_gap(network, points):
+    """The logit of "b" minus the logit of "a" at each point, for a network with one
+    hidden layer of ReLU units: it answers "b" where the gap is positive."""
+    kernel, bias, out_kernel, out_bias = (
+        np.reshape(record["values"], record["shape"]) for record in network["weights"]
+    )
+    logits = np.maximum(points @ kernel + bias, 0) @ out_kernel + out_bias
+    return logits[:, 1] - logits[:, 0]
+
+
+def points_by_ring():
+    """The test points, and whether each one is of ring "b"."""
+    x, y = task.make_data()[2]
+    points = np.array([[p.x0, p.x1] for p in x])
+    return points, np.array([p.label == "b" for p in y])
+
+
+def plot_polygons(run, networks, path):
+    """The border between the two answers of each new network of a run, on the test points."""
+    kept = [
+        (number, network)
+        for number, network in enumerate(networks, 1)
+        if number == 1 or network != networks[number - 2]
+    ]
+    points, is_b = points_by_ring()
+    axis = np.linspace(-3, 3, 601)
+    grid = np.stack(np.meshgrid(axis, axis), axis=-1).reshape(-1, 2)
+    fig, axes = plt.subplots(1, len(kept), figsize=(10, 4), sharey=True)
+    for ax, (number, network) in zip(axes, kept):
+        gap = answer_gap(network, grid).reshape(len(axis), -1)
+        color = COLORS["rlm"]
+        ax.contourf(axis, axis, gap, levels=[-np.inf, 0], colors=[color], alpha=0.12)
+        ax.scatter(*points[~is_b].T, s=7, color="#333333", linewidth=0)
+        ax.scatter(*points[is_b].T, s=7, color="#8c8c8c", linewidth=0)
+        ax.contour(axis, axis, gap, levels=[0], colors=[color], linewidths=2)
+        proposal = run["proposals"][number - 1]
+        ax.set_title(
+            f"Proposal {number}: {proposal['layer_widths'][0]} hidden units\n"
+            f"test accuracy {proposal['test_accuracy']:.3f}"
+        )
+        ax.set(aspect="equal", xticks=range(-2, 3, 2), yticks=range(-2, 3, 2))
+        ax.tick_params(length=0)
+        ax.spines[:].set_visible(False)
+    handles = [
+        plt.Line2D([], [], color=COLORS["rlm"], linewidth=2, label="Border the LM wrote"),
+        plt.Line2D([], [], color="#333333", marker="o", linestyle="", label='Ring "a"'),
+        plt.Line2D([], [], color="#8c8c8c", marker="o", linestyle="", label='Ring "b"'),
+    ]
+    fig.legend(handles=handles, loc="lower center", ncol=len(handles), frameon=False)
+    fig.tight_layout(rect=(0, 0.08, 1, 1))
+    save(fig, path)
+
+
 def main(results=RESULTS):
     runs = load_runs(results)
     if not runs:
@@ -505,6 +561,10 @@ def main(results=RESULTS):
     plot_cost(runs, results / "cost.png")
     if any(key in runs for keys in STARTS.values() for key in keys[:-1]):
         plot_proposals(runs, results / "proposals.png")
+    networks = results / "networks" / f"{GROWING}.json"
+    if networks.exists():
+        run = json.loads((results / f"{GROWING}.json").read_text())
+        plot_polygons(run, json.loads(networks.read_text()), results / "polygons.png")
     path = results / "summary.md"
     path.write_text(summary(runs, (results / "trajectories").glob("*.json")))
     print(f"-> {path}")

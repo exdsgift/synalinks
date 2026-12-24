@@ -527,3 +527,30 @@ class ReportTest(testing.TestCase):
             "### rlm_k6_b25_s0, proposal 3\n\nSnippets run: 2. Flagged: 1.", review
         )
         self.assertIn("net.fit(x, y)", review)
+
+    def test_a_network_answers_as_it_did_when_the_run_was_scored(self):
+        name = f"{report.GROWING}.json"
+        networks = json.loads((report.RESULTS / "networks" / name).read_text())
+        proposals = json.loads((report.RESULTS / name).read_text())["proposals"]
+        points, is_b = report.points_by_ring()
+
+        self.assertEqual(len(networks), len(proposals))
+        for network, proposal in zip(networks, proposals):
+            answers_b = report.answer_gap(network, points) > 0
+            self.assertAlmostEqual(
+                np.mean(answers_b == is_b), proposal["test_accuracy"], places=6
+            )
+
+    def test_the_polygons_are_drawn_when_the_networks_are_saved(self):
+        name = f"{report.GROWING}.json"
+        results = self._results(**CRITERION_RUNS)
+        (results / name).write_text((report.RESULTS / name).read_text())
+        self._report(results)
+        self.assertFalse((results / "polygons.png").exists())
+
+        (results / "networks").mkdir()
+        (results / "networks" / name).write_text(
+            (report.RESULTS / "networks" / name).read_text()
+        )
+        self._report(results)
+        self.assertGreater((results / "polygons.png").stat().st_size, 0)

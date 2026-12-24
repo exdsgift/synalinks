@@ -156,8 +156,8 @@ Budgets 0, 10 and 25, random search 10 and 25, and backprop ran on commit `467e1
 3 seeds each. Budget 50 ran on commit `4d410ed5`, and random search 50 and the growth set
 on `2fe8bcb4`; none of those commits changes the optimizer. The files are in
 [`results/`](results/): one JSON per run, the agent's messages in
-`results/trajectories/`, and [`results/summary.md`](results/summary.md), which
-`report.py` writes.
+`results/trajectories/`, the networks of one run in `results/networks/`, and
+[`results/summary.md`](results/summary.md), which `report.py` writes.
 
 | Condition | Seeds | Mean ± std | Per seed |
 | --- | --- | --- | --- |
@@ -410,9 +410,9 @@ from the best network so far.
   every epoch, so a new child must beat it by about 2 to 4 validation rows to replace
   it. The start never enters the population, so the network of proposal 1 is kept
   whatever its score.
-- **Records.** After each proposal, a callback keeps the network, its validation reward,
-  its size, and the cost and agent turns of the proposal. Each kept network is scored on
-  the test split after `fit`, so no test score touches the training.
+- **Records.** After each proposal, a callback keeps the network in memory, with its
+  validation reward, its size, and the cost and agent turns of the proposal. Each kept
+  network is scored on the test split after `fit`, so no test score touches the training.
 
 Random search runs the same way, with `run_random_search.py --proposals 6`: 25
 perturbations per proposal, from the best network so far.
@@ -470,21 +470,29 @@ Each LM run, with the network it kept after proposal 6:
 The 6 LM runs cost $8.47 together, from $1.17 to $1.65 each.
 
 What the agent did:
-- **The rule that solves the rings is a polygon.** Each hidden ReLU unit computes
-  `relu(d·x − t)` for a direction `d`, and the output adds the units to the logit of
-  `"b"`, so the network answers `"b"` outside a regular polygon of radius `t`. The four
-  runs that end at 0.976 or above all wrote one, with directions `(cos θ, sin θ)` around
-  the circle. In the code we read, the radius is between 1.4 and 1.5, between the rings
-  at 1 and 2.
+- **The rule that solves the rings is a polygon, with one side per hidden unit.** Each
+  ReLU unit looks along a direction `d`, the directions `(cos θ, sin θ)` go around the
+  circle, and the output adds the units to the logit of `"b"`, so the network answers
+  `"b"` outside a regular polygon. The four runs that end at 0.976 or above all wrote
+  one. Three of them set its size in each unit, as `relu(d·x − t)`; the run drawn below
+  adds `relu(d·x)` and sets the size in the output bias. The borders they end with lie
+  between 1.4 and 1.55 from the center, between the rings at 1 and 2.
 - **Growing means more sides.** From the 1-hidden-unit start, seed 0 went to 4, 8 and
-  then 32 units. Seed 2 first removed the hidden layer (6 parameters), then wrote 4 and
-  16 units. From the default start, seed 0 widened to 64 units at proposal 5, for
-  +0.005; seed 1 reached 0.976 with an octagon in the 8 units it had.
+  then 32 units (figure below). Seed 2 first removed the hidden layer (6 parameters),
+  then wrote 4 and 16 units. From the default start, seed 0 widened to 64 units at
+  proposal 5, for +0.005; seed 1 reached 0.976 with an octagon in the 8 units it had.
 - **Two seeds stalled.** Default seed 2 stayed at 0.612 for three proposals and ended at
   0.724, after a polygon in its last proposal. On the 1-hidden-unit start, seed 1 kept
   the 2-unit network of its first proposal: no later child replaced it.
 - **No proposal fits the data.** None of the 261 snippets of the 36 proposals contains a
   flagged word (`grad`, `lstsq`, `optimize`, `fit(`, `epoch`).
+
+![The border between the two answers of the network after proposals 1, 2 and 3: a square with 4 hidden units, an octagon with 8, a 32-sided polygon close to a circle with 32](results/polygons.png)
+
+*The networks of seed 0 from the 1-hidden-unit start, on the 1,000 test points. The
+network answers `"a"` inside the border. Proposals 4 to 6 kept the network of proposal 3.
+The runs did not write their networks to disk: [`replay.py`](replay.py) gets them back
+from the recorded messages (see [Rerun](#rerun)).*
 
 What these results do not show:
 - **The budget is six times larger.** A run spends 150 evaluations, against 25 for the
@@ -598,15 +606,15 @@ trajectory, so to repeat a set, move the earlier LM files into `results/excluded
 their cost still counts and `report.py` does not read them:
 
 ```bash
-mkdir -p results/excluded && mv results/rlm_*.json results/trajectories results/excluded/
+mkdir -p results/excluded && mv results/rlm_*.json results/trajectories results/networks results/excluded/
 for b in 0 10 25 50; do for s in 0 1 2; do uv run python run_rlm.py --budget $b --seed $s --model openai/gpt-5.5 --projected-cost 1.00; done; done
 for s in 0 1 2; do uv run python run_rlm.py --budget 25 --seed $s --hidden 1 --model openai/gpt-5.5 --projected-cost 1.00; done
 for h in 8 1; do for s in 0 1 2; do uv run python run_rlm.py --budget 25 --seed $s --hidden $h --proposals 6 --model openai/gpt-5.5 --projected-cost 1.50; done; done
 uv run python report.py
 ```
 
-`report.py` writes `results/summary.md`, `results/accuracy.png`, `results/cost.png` and
-`results/proposals.png`.
+`report.py` writes `results/summary.md`, `results/accuracy.png`, `results/cost.png`,
+`results/proposals.png` and `results/polygons.png`.
 
 The baselines repeat their numbers exactly. The LM runs do not, because the model
 samples at its default temperature: the first full set scored 0.661 ± 0.100 at budget 25
@@ -614,6 +622,20 @@ samples at its default temperature: the first full set scored 0.661 ± 0.100 at 
 committed set scores 0.717 ± 0.043. The random searches with 10 and 25 evaluations were
 run again after the scripts began to record the size of the network they keep, and their
 accuracies did not change.
+
+A recorded run with 6 proposals can be replayed instead, with no key and no cost. The
+messages of the agent stand in for the language model, the sandbox, the evaluations and
+the `fit` run again. The script checks each proposal against the record (agent turns, size
+of the network, validation reward, test accuracy) and the evaluations spent in all:
+
+```bash
+uv run python replay.py rlm_h1_k6_b25_s0
+```
+
+It takes about 2 minutes and writes the network kept after each proposal to
+`results/networks/`. Five of the 6 runs replay as recorded. `rlm_h1_k6_b25_s2` does not:
+two of its snippets hit the time limit of the sandbox, and how far they had gone was not
+saved.
 
 The tests of these scripts run with `uv run pytest` from this folder.
 
