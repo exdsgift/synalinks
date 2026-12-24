@@ -13,6 +13,10 @@
 | Backprop, N = 64 | 3 | 0.887 ± 0.029 | 0.858 ± 0.040 | s0 0.875, s1 0.920, s2 0.865 |
 | Backprop, N = 256 | 3 | 0.913 ± 0.028 | 0.891 ± 0.036 | s0 0.900, s1 0.945, s2 0.895 |
 | Backprop, N = 369 | 3 | 0.915 ± 0.015 | 0.889 ± 0.021 | s0 0.915, s1 0.930, s2 0.900 |
+| Backprop, scaled inputs, N = 16 | 3 | 0.730 ± 0.130 | 0.656 ± 0.200 | s0 0.625, s1 0.875, s2 0.690 |
+| Backprop, scaled inputs, N = 64 | 3 | 0.915 ± 0.015 | 0.900 ± 0.017 | s0 0.930, s1 0.900, s2 0.915 |
+| Backprop, scaled inputs, N = 256 | 3 | 0.940 ± 0.013 | 0.933 ± 0.011 | s0 0.930, s1 0.935, s2 0.955 |
+| Backprop, scaled inputs, N = 369 | 3 | 0.938 ± 0.019 | 0.928 ± 0.020 | s0 0.925, s1 0.930, s2 0.960 |
 
 The standard deviation is the sample one (ddof = 1). The `Decision` ran once.
 
@@ -31,6 +35,10 @@ The standard deviation is the sample one (ddof = 1). The `Decision` ran once.
 | Backprop, N = 64 | 0.00 | n/a | 0.0000 | 5 |
 | Backprop, N = 256 | 0.00 | n/a | 0.0000 | 5 |
 | Backprop, N = 369 | 0.00 | n/a | 0.0000 | 6 |
+| Backprop, scaled inputs, N = 16 | 0.00 | n/a | 0.0000 | 5 |
+| Backprop, scaled inputs, N = 64 | 0.00 | n/a | 0.0000 | 3 |
+| Backprop, scaled inputs, N = 256 | 0.00 | n/a | 0.0000 | 4 |
+| Backprop, scaled inputs, N = 369 | 0.00 | n/a | 0.0000 | 3 |
 
 ## Backprop learning rates
 
@@ -50,6 +58,18 @@ The best validation accuracy chooses the rate, and a tie goes to the lowest rate
 | Backprop, N = 369 | 0 | 0.01 | 0.908 / 0.908 / 0.946 | 0.875 / 0.875 / 0.915 | no |
 | Backprop, N = 369 | 1 | 0.01 | 0.908 / 0.903 / 0.919 | 0.920 / 0.930 / 0.930 | no |
 | Backprop, N = 369 | 2 | 0.01 | 0.816 / 0.876 / 0.881 | 0.830 / 0.895 / 0.900 | no |
+| Backprop, scaled inputs, N = 16 | 0 | 0.001 | 0.625 / 0.625 / 0.625 | 0.625 / 0.625 / 0.625 | tie between 0.001, 0.003, 0.01 |
+| Backprop, scaled inputs, N = 16 | 1 | 0.001 | 0.875 / 0.875 / 0.875 | 0.875 / 0.890 / 0.900 | tie between 0.001, 0.003, 0.01 |
+| Backprop, scaled inputs, N = 16 | 2 | 0.001 | 0.750 / 0.750 / 0.750 | 0.690 / 0.740 / 0.760 | tie between 0.001, 0.003, 0.01 |
+| Backprop, scaled inputs, N = 64 | 0 | 0.01 | 0.812 / 0.938 / 0.969 | 0.900 / 0.915 / 0.930 | no |
+| Backprop, scaled inputs, N = 64 | 1 | 0.001 | 0.875 / 0.844 / 0.812 | 0.900 / 0.895 / 0.870 | no |
+| Backprop, scaled inputs, N = 64 | 2 | 0.001 | 0.812 / 0.812 / 0.812 | 0.915 / 0.935 / 0.920 | tie between 0.001, 0.003, 0.01 |
+| Backprop, scaled inputs, N = 256 | 0 | 0.003 | 0.898 / 0.930 / 0.922 | 0.920 / 0.930 / 0.915 | no |
+| Backprop, scaled inputs, N = 256 | 1 | 0.003 | 0.930 / 0.945 / 0.938 | 0.920 / 0.935 / 0.920 | no |
+| Backprop, scaled inputs, N = 256 | 2 | 0.003 | 0.938 / 0.953 / 0.953 | 0.915 / 0.955 / 0.925 | tie between 0.003, 0.01 |
+| Backprop, scaled inputs, N = 369 | 0 | 0.001 | 0.930 / 0.924 / 0.930 | 0.925 / 0.925 / 0.910 | tie between 0.001, 0.01 |
+| Backprop, scaled inputs, N = 369 | 1 | 0.001 | 0.946 / 0.946 / 0.935 | 0.930 / 0.960 / 0.945 | tie between 0.001, 0.003 |
+| Backprop, scaled inputs, N = 369 | 2 | 0.003 | 0.914 / 0.935 / 0.914 | 0.920 / 0.960 / 0.930 | no |
 
 ## Verdict
 
@@ -60,6 +80,8 @@ Criterion: mean test accuracy of budget 25 ≥ backprop at N = 16 and at N = 64,
 - Budget 25 minus backprop at N = 16: +0.085 (needs ≥ +0)
 - Budget 25 minus backprop at N = 64: +0.018 (needs ≥ +0)
 - Budget 25 at N = 64 minus the `Decision`: -0.040 (needs ≥ -0.05)
+- Budget 25 minus backprop on scaled inputs at N = 16: +0.077 (not in the criterion)
+- Budget 25 minus backprop on scaled inputs at N = 64: -0.010 (not in the criterion)
 
 ## Snippets flagged for manual review
 

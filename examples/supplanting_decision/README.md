@@ -8,6 +8,10 @@ same program, so that a prediction needs no language model call. It tests two cl
 - **Domain prior with few labels.** The agent knows what the fields mean before it sees
   any score. With few labelled rows it beats backpropagation, which knows nothing.
 
+The first claim holds within 4 points of accuracy. The second holds against backprop on the raw values, the baseline
+registered before the runs, and only at N = 16 against the stronger baseline added
+afterwards, [backprop on scaled inputs](#backprop-on-scaled-inputs).
+
 The pieces are the ones of [`../weight_space_programming/`](../weight_space_programming/):
 the `NeuralNetwork` module and the `WeightSpaceProgrammer` optimizer. That experiment has no
 domain prior: two noisy rings, whose fields mean nothing. This one is built on a real
@@ -15,7 +19,7 @@ dataset whose fields do.
 
 ## Setup
 
-Fixed before any run.
+Fixed before any run, except condition 6.
 
 | What | Setting |
 | --- | --- |
@@ -37,6 +41,9 @@ The conditions:
    with the best validation accuracy.
 5. **Backprop on all 369 rows.** Every labelled row there is: 184 to train and 185 to
    choose the learning rate, with no retraining on all 369 afterwards.
+6. **Backprop on scaled inputs**, at N = 16, 64, 256 and 369. An extra, added after every
+   language model run: conditions 4 and 5 with each feature mapped to 0..1 by its
+   documented range.
 
 Each condition reports its test accuracy and balanced accuracy, its cost per 1,000
 predictions, its wall time per prediction and its one-off training cost. The README shows
@@ -129,16 +136,23 @@ the network each run ends with in `results/networks/`, and
 | Backprop, N = 64 | 3 | 0.887 ± 0.029 | 0.858 ± 0.040 | s0 0.875, s1 0.920, s2 0.865 |
 | Backprop, N = 256 | 3 | 0.913 ± 0.028 | 0.891 ± 0.036 | s0 0.900, s1 0.945, s2 0.895 |
 | Backprop, N = 369 | 3 | 0.915 ± 0.015 | 0.889 ± 0.021 | s0 0.915, s1 0.930, s2 0.900 |
+| Backprop, scaled inputs, N = 16 (extra) | 3 | 0.730 ± 0.130 | 0.656 ± 0.200 | s0 0.625, s1 0.875, s2 0.690 |
+| Backprop, scaled inputs, N = 64 (extra) | 3 | 0.915 ± 0.015 | 0.900 ± 0.017 | s0 0.930, s1 0.900, s2 0.915 |
+| Backprop, scaled inputs, N = 256 (extra) | 3 | 0.940 ± 0.013 | 0.933 ± 0.011 | s0 0.930, s1 0.935, s2 0.955 |
+| Backprop, scaled inputs, N = 369 (extra) | 3 | 0.938 ± 0.019 | 0.928 ± 0.020 | s0 0.925, s1 0.930, s2 0.960 |
 
 The standard deviation is the sample one (ddof = 1). Answering "benign" every time scores
 0.625 on the test set. One run, LM budget 25 at N = 256 and seed 0, was run twice: the
 first loaded the dataset in its sandbox and is excluded, the table holds the rerun (see
 [The excluded run](#the-excluded-run)). The criterion does not use N = 256.
 
-**Verdict: met.**
+**Verdict: met**, against backprop on the raw values, as registered.
 - Budget 25 minus backprop at N = 16: **+0.085**, against the ≥ 0 required.
 - Budget 25 minus backprop at N = 64: **+0.018**, against the ≥ 0 required.
 - Budget 25 at N = 64 minus the `Decision`: **−0.040**, against the ≥ −0.05 required.
+
+Against backprop on scaled inputs, the gaps are **+0.077** at N = 16 and **−0.010** at
+N = 64: with that baseline in the criterion, the verdict would be **not met**.
 
 ![Test accuracy against the number of labelled rows](results/crossover.png)
 
@@ -156,11 +170,32 @@ What the numbers say, and do not say:
   backprop reaches 0.660 and the agent 0.905, and where the three learning rates of
   backprop tie on validation (see [below](#backprops-learning-rate-rests-on-ties)). Seed 1
   is a tie (0.880 against 0.890), and seed 0 is 0.625 for both.
-- **More rows do not take backprop past the agent.** With every labelled row there is
-  (184 to train, 185 to choose the rate), backprop scores 0.915, below the budget 0 agent
-  (0.922) and the `Decision` (0.945).
+- **From N = 64, the agent does not beat a well-fed backprop.** On scaled inputs, backprop
+  is level with the agent at N = 64 (0.915 against 0.905 for budget 25 and 0.922 for
+  budget 0) and at N = 256 (0.940 against 0.933). On the raw values it stays below, even
+  with every labelled row there is (0.915).
 - **The gaps of the criterion are small.** +0.018 at N = 64 is about 4 of the 200 test
   rows, with a standard deviation of 0.018 to 0.029 on each side.
+
+### Backprop on scaled inputs
+
+The registered baseline trains on the raw values: one field stays below 0.1 and another goes
+up to 2,501. That is a handicap the agent does not have: it reads the documented range of each field and
+scales the inputs in its first layer. `run_backprop.py --scaled` gives backprop the same
+ranges and changes nothing else: same rows, starting weights, learning rates and rule for
+ties. It was added on 24 December 2026, on commit `5c53abd6`, after every language model
+run, so it stays out of the criterion and is reported beside it.
+
+| N | LM, budget 25 | Backprop, raw | Backprop, scaled | LM minus scaled |
+| --- | --- | --- | --- | --- |
+| 16 | 0.807 | 0.722 | 0.730 | +0.077 |
+| 64 | 0.905 | 0.887 | 0.915 | −0.010 |
+| 256 | 0.933 | 0.913 | 0.940 | −0.007 |
+
+At N = 16 the lead is still mostly seed 2 (0.905 against 0.690), and all three scaled runs
+tie on validation between every rate. The gaps at N = 64 and N = 256 are 1 or 2 of the 200
+test rows, well within the spread of the seeds: they say that the two are level, not that
+backprop is ahead.
 
 ### Backprop's learning rate rests on ties
 
@@ -168,7 +203,8 @@ Backprop trains at three learning rates and keeps the one with the best validati
 accuracy; a tie goes to the lowest rate. The rule was fixed before the language model
 runs and stays. With 8 to 32 validation rows, ties are common: at N = 16 and N = 64, five
 of the six runs tie for the best rate, three of them between all three rates, where the
-rule picks 0.001 without any evidence. At N = 256 and N = 369 no run ties. The result
+rule picks 0.001 without any evidence. At N = 256 and N = 369 no run ties. This section is
+about the registered runs, on the raw values. The result
 files hold the validation and the test accuracy of every rate, and
 [`results/summary.md`](results/summary.md) lists them. What the tie-breaks chose, as test
 accuracy:
@@ -196,7 +232,7 @@ and the verdict there rests on the rule of ties as much as on the agent.
 | LM, budget 25, N = 16 | 0.00 | 2.5 | 0.0671 | 49 |
 | LM, budget 25, N = 64 | 0.00 | 2.4 | 0.2140 | 150 |
 | LM, budget 25, N = 256 | 0.00 | 1.8 | 0.2696 | 202 |
-| Backprop, any N | 0.00 | n/a | 0.0000 | 5 to 6 |
+| Backprop, any N, raw or scaled | 0.00 | n/a | 0.0000 | 3 to 6 |
 
 - **A prediction.** The `Decision` costs $0.014 and 7.5 s, the network nothing and 1.7 to
   3.2 ms (the mean of a run): a call of the program on the NumPy backend, JSON in and out. The `Decision`'s
@@ -321,10 +357,11 @@ training of a network: the agent writes weights from rules and evaluates them.
 - **Budget 25 does not beat budget 0.** The criterion tests the domain prior against
   backprop, and the supplanting of the `Decision`. It does not show that the evaluations
   help; here they did not.
-- **Backprop gets raw features and the rings' learning rates.** It trains on the raw
-  values, as the agent's network receives them, at the learning rates 1e-3, 3e-3 and 1e-2
-  of the rings experiment. From N = 256 the best rate is 1e-2, the top of that grid.
-  Standardized inputs or a wider grid would probably help it, and were not tried.
+- **The registered backprop is a weak baseline.** It trains on the raw values, at the
+  learning rates 1e-3, 3e-3 and 1e-2 of the rings experiment, and from N = 256 its best
+  rate is 1e-2, the top of that grid. [Scaling the inputs](#backprop-on-scaled-inputs)
+  removes the agent's lead from N = 64. A wider grid, regularization or early stopping
+  were not tried.
 - **The labelled rows are a plain random draw.** Not stratified: at N = 16 each half holds
   8 rows, and a class can be absent from one. It happened once (seed 0).
 - **Budget 0 runs at N = 64 only**, so that it compares with budget 25 at the same N.
@@ -337,6 +374,9 @@ training of a network: the agent writes weights from rules and evaluates them.
   the validation of its candidate. Backprop's covers its three trainings, one per
   learning rate. The latency of backprop's network is not measured: it has the
   architecture of the starting network.
+- **The sandbox imports any package the environment has**, so "no labelled data in the
+  sandbox" holds only when no installed package bundles the data (see
+  [The excluded run](#the-excluded-run)). An allowlist of imports is future work.
 - **One dataset.** These results say nothing about other fields, other sizes or networks
   with more than a few hundred parameters.
 
@@ -364,6 +404,8 @@ ones first (`git checkout results/` brings them back):
 ```bash
 rm results/backprop_n*_s*.json
 for n in 16 64 256 369; do for s in 0 1 2; do uv run python run_backprop.py --n $n --seed $s; done; done
+rm results/backprop_scaled_n*_s*.json
+for n in 16 64 256 369; do for s in 0 1 2; do uv run python run_backprop.py --n $n --seed $s --scaled; done; done
 ```
 
 The language model runs read the key variable of the model's provider: `OPENAI_API_KEY`,
@@ -388,7 +430,9 @@ uv run python report.py
 ```
 
 `report.py` writes `results/summary.md` and `results/crossover.png`. The backprop runs
-repeat their numbers exactly. The language model runs do not, because the model samples at
+repeat their numbers exactly on the same machine. On another processor, 11 of the 12
+registered runs gave the same test accuracy, and N = 64 seed 1 gave 0.925 instead of
+0.920, one test row. The language model runs do not, because the model samples at
 its default temperature.
 
 The tests run with `uv run pytest` from this folder. Where `uv sync` does not work, for

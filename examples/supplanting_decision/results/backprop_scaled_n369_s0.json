@@ -1,0 +1,27 @@
+{
+  "n": 369,
+  "seed": 0,
+  "learning_rate": 0.001,
+  "test_accuracy": 0.925,
+  "test_balanced_accuracy": 0.9159999999999999,
+  "validation_accuracy": {
+    "0.001": 0.9297297297297298,
+    "0.003": 0.9243243243243243,
+    "0.01": 0.9297297297297298
+  },
+  "test_scores": {
+    "0.001": {
+      "test_accuracy": 0.925,
+      "test_balanced_accuracy": 0.9159999999999999
+    },
+    "0.003": {
+      "test_accuracy": 0.925,
+      "test_balanced_accuracy": 0.9213333333333333
+    },
+    "0.01": {
+      "test_accuracy": 0.91,
+      "test_balanced_accuracy": 0.9066666666666667
+    }
+  },
+  "wall_seconds": 3.3317690359999688
+}
