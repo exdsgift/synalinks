@@ -13,7 +13,7 @@ every LM condition with an evolution strategy that climbs, at the same budget (s
 those results: the baselines run on
 [hundreds of seeds](#against-hundreds-of-seeds-and-searches-that-add-units), with searches
 that can add units, and a [replication on new data](#replication-of-the-growth-on-new-data)
-is registered.
+repeats the growth, with its criterion fixed first.
 
 The pieces come from this branch:
 - `NeuralNetwork`, a Synalinks module that holds a Keras network as a trainable
@@ -51,7 +51,7 @@ The settings are in [`task.py`](task.py) and are the same for every run.
 
 | What | Setting |
 | --- | --- |
-| Data | Two concentric rings: radius 1.0 for label `"a"`, radius 2.0 for label `"b"`. Gaussian radial noise σ = 0.25, uniform angles, balanced classes. Two features named `x0` and `x1`. Data seed 0 for every run. |
+| Data | Two concentric rings: radius 1.0 for label `"a"`, radius 2.0 for label `"b"`. Gaussian radial noise σ = 0.25, uniform angles, balanced classes. Two features named `x0` and `x1`. Data seed 0 for every run, except in the replication, where it is the run seed. |
 | Splits | 200 train, 200 validation, 1,000 test rows |
 | Starting network | `Sequential([Input((2,), name="features"), Dense(8, activation="relu", name="hidden"), Dense(2, name="output")], name="network")`, 42 parameters. Keras default initialization with the run's seed; argmax over the two logits. |
 | Size limit | `max_params` = 1,000 |
@@ -60,8 +60,8 @@ The settings are in [`task.py`](task.py) and are the same for every run.
 | Training | `fit(x_train, y_train, validation_data=(x_val, y_val), batch_size=200, validation_batch_size=200, minibatch_size=None, epochs=1)`: one proposal per run |
 | Test accuracy | `evaluate(x_test, y_test, batch_size=1000)` |
 
-The run seed sets only the network's initialization and, for random search and the
-evolution strategy, their perturbations.
+Outside the replication, the run seed sets only the network's initialization and, for
+random search and the evolution strategy, their perturbations.
 
 The conditions:
 - **LM, budget 0, 10, 25 or 50** ([`run_rlm.py`](run_rlm.py)): the agent gets that many
@@ -160,7 +160,7 @@ Budgets 0, 10 and 25, random search 10 and 25, and backprop ran on commit `467e1
 3 seeds each. Budget 50 ran on commit `4d410ed5`, and random search 50 and the growth set
 on `2fe8bcb4`; none of those commits changes the optimizer. The files are in
 [`results/`](results/): one JSON per run, the agent's messages in
-`results/trajectories/`, the networks of one run in `results/networks/`, and
+`results/trajectories/`, the networks of six runs in `results/networks/`, and
 [`results/summary.md`](results/summary.md), which `report.py` writes.
 
 | Condition | Seeds | Mean ± std | Per seed |
@@ -644,15 +644,55 @@ runs:
   it gets a result file written by hand, with a test accuracy of 0. The output of every
   run, restarted ones included, is kept in `results/replication_s<seed>.txt`.
 
-It is the same task with new points: it says nothing about other tasks. The runs should
-cost about $6.65. Each also saves its networks in `results/networks/`.
+It is the same task with new points: it says nothing about other tasks. Each run also saves
+its networks in `results/networks/`.
 
-**Not run yet.** `report.py` gives the verdict when the five results are there.
+### Results of the replication
+
+**Met: 5 of 5**, against the ≥ 2 required. The five runs, on commit
+[`f45187a0`](https://github.com/exdsgift/synalinks/commit/f45187a0), are the only ones: none
+crashed, had a failed call or was started again. Test accuracy after each proposal:
+
+| Seed | 1 | 2 | 3 to 6 | Hidden units | Expected accuracy | Cost (USD) |
+| --- | --- | --- | --- | --- | --- | --- |
+| s3 | 0.858 | 0.970 | 0.970 | 8 | 0.973 | 1.0974 |
+| s4 | 0.627 | 0.979 | 0.979 | 64 | 0.977 | 1.2679 |
+| s5 | 0.707 | 0.966 | 0.966 | 8 | 0.975 | 1.6736 |
+| s6 | 0.977 | 0.977 | 0.977 | 64 | 0.976 | 1.4217 |
+| s7 | 0.721 | 0.721 | 0.967 | 4 | 0.955 | 1.7581 |
+
+The expected accuracy is that of the kept network over the whole distribution of the rings,
+not only its 1,000 test points. The runs cost $7.22 together, above the $6.65 expected.
+Only the count of 5 and its chance are the analysis fixed before the runs. The rest of this
+section was added after them, and no script here writes it.
+
+- **The LM solves the task where a search that adds units seldom does.** It averages 0.972 ±
+  0.006. On 1,000 new draws the ES that adds units averages 0.839 and adding random units
+  0.865. Even at 5.6%, the rate at which that ES passes 0.95, five in five would happen less
+  than 0.1% of the time.
+- **These five draws are not unusually easy.** On them, with 200 seeds each, the ES passes
+  0.95 in 6.3% of the runs and adding random units in 2.9%, against 5.6% and 4.2% on the
+  1,000 draws.
+- **Five runs are few.** Five in five also fits an LM that solves only 55% of its runs (95%
+  confidence, one-sided). The three earlier runs of this kind solved two in three.
+- **A guess about the shape probably helps.** The recorded reasoning names circles, among
+  other shapes, in the first proposal of all five runs, in one of them as "classic patterns
+  like circles and moons". Each kept network is again a polygon, with 4, 8 or 64 sides.
+  Rings are a textbook shape, so these runs say little about a border that is not one, and a
+  search told to try polygons could do as well.
+- **The agent never saw the data.** Five Claude sessions, one per run, read all 212 snippets.
+  They found no access to rows, files or the code of the task, and no gradient or fit: the
+  agent tries radii and thresholds by hand and scores them with `evaluate`.
+- **The provider returned more than OpenAI did.** With each answer OpenRouter may send a
+  summary of the reasoning, which Synalinks sends back in the next turns of the proposal.
+  The model does not seem to have received it: without that text, the recorded input tokens
+  leave 2,521 to 2,535 per call for the instructions, as in the three earlier runs of this
+  kind (2,521 to 2,530), and with it 2,053 to 2,233.
 
 ## How the language model was used
 
 - **Final runs:** the optimizer calls `openai/gpt-5.5` through litellm, for every LM run
-  above.
+  above. The five runs of the replication reach it through OpenRouter.
 - **Pilot:** one run on `openrouter/anthropic/claude-haiku-5.5` measured the cost per
   run before the final set. It is not part of the results.
 - **Inside the sandbox:** the agent writes Python snippets that run there, and calls
@@ -704,8 +744,8 @@ The LM runs need `OPENAI_API_KEY`, and the replication, the last loop below,
 provider: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`. Each run adds up
 the money spent so far, as the cost paragraph above describes, and refuses to start if
 one more run could pass the cap of 32.40 dollars. The committed results count as spent,
-$18.37 with the $1.90 outside both folders, so pass your own cap with `--cap-usd` to run
-the whole set again (it costs about $11). A run never overwrites a result file or a
+$25.59 with the $1.90 outside both folders, so pass your own cap with `--cap-usd` to run
+the whole set again (it costs about $19). A run never overwrites a result file or a
 trajectory, so to repeat a set, move the earlier LM files into `results/excluded/`, where
 their cost still counts and `report.py` does not read them:
 
@@ -738,7 +778,8 @@ uv run python replay.py rlm_h1_k6_b25_s0
 ```
 
 It takes about 2 minutes and writes the network kept after each proposal to
-`results/networks/`. Five of the 6 runs replay as recorded. `rlm_h1_k6_b25_s2` does not:
+`results/networks/`. Five of the 6 runs replay as recorded, and so do the five of the
+replication (`rlm_h1_k6_new_b25_s3` to `_s7`). `rlm_h1_k6_b25_s2` does not:
 two of its snippets hit the time limit of the sandbox, and how far they had gone was not
 saved.
 

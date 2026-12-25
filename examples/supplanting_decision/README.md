@@ -470,7 +470,7 @@ $1.90 spent outside both, and refuses to start if one more run could pass the ca
 sum covers every result file under `results/`, in any subfolder except `trajectories/`
 and `networks/`, so a result moved to a subfolder, as the excluded run was, keeps
 counting. A run never overwrites a file: to run again, move the old result to a
-subfolder of `results/`. The committed results count as spent, $18.37 with the $1.90
+subfolder of `results/`. The committed results count as spent, $25.59 with the $1.90
 outside both folders, so pass your own cap with `--cap-usd` to run them again: the
 commands below use the 32.40 dollars of this work, and the whole set costs about $5. The check does not cover a run that crashes after its language
 model calls, which writes no result, nor two runs started at once. The cap of the whole

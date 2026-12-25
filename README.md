@@ -18,8 +18,12 @@ seeds for the LM, and over 300 for the baselines that cost nothing.
   search with the same evaluations reaches 0.576 and 0.724: three of its seeds, drawn at
   random, average as much as the LM less than 1% of the time.
 - **It grows a network that is too small.** From 1 hidden unit it added units in 3 of 3
-  seeds and reached 0.897, where the searches that keep the architecture stay near 0.6.
-- **The network can be read.** The four best runs draw a polygon around the inner ring,
+  seeds and reached 0.897, where the searches that keep the architecture stay near 0.6. A
+  [replication on new data](examples/weight_space_programming/README.md#replication-of-the-growth-on-new-data),
+  with its criterion committed first, passed 0.95 in 5 runs of 5. The best search that can
+  add units does so in 6% of its seeds.
+- **The network can be read.** The nine runs of 6 proposals that pass 0.95, five of them in
+  the replication, all draw a polygon around the inner ring,
   with one side per ReLU unit, so growing the network adds sides (figure below).
 - **A network can replace a `Decision`.** On a medical dataset, a network written from the
   descriptions of the fields and 64 labelled rows scores 0.905, and one written without
@@ -38,11 +42,11 @@ seeds for the LM, and over 300 for the baselines that cost nothing.
 - **It is not clearly better than a simple search that climbs.** From 8 hidden units a
   (1+1)-ES is ahead with 10 evaluations (0.596 against 0.523). With 25 it averages 0.659:
   three of its seeds, drawn at random, average as much as the LM (0.717) 11% of the time.
-- **Growing does not need an LM.** A search that adds random units goes from 1 hidden unit
-  to 0.852, and three of its seeds do as well as the LM 19% of the time. The LM passed 0.95
-  in 2 runs of 3, that search in 5% of its seeds, but we chose 0.95 after seeing the runs. A
-  [replication on new data](examples/weight_space_programming/README.md#replication-of-the-growth-on-new-data),
-  with its criterion committed first, tests that difference. It has not run yet.
+- **Growing alone does not need an LM.** A search that adds random units goes from 1 hidden
+  unit to 0.852, and three of its seeds do as well as the first three LM runs 19% of the
+  time. What the LM probably adds is a guess about the shape: in all five runs of the
+  replication, its reasoning names circles, among other shapes, in the first proposal. Rings
+  are a textbook shape, so this says little about a border that is not one.
 - **With labels, it has no clear lead over logistic regression.** On the same rows of the
   medical dataset, the agent scores 0.807 with 16 labels, 0.905 with 64 and 0.933 with 256,
   and logistic regression 0.778, 0.920 and 0.935. Over 300 draws of 16 rows, logistic
@@ -93,11 +97,16 @@ accuracy from the two starts, over 3 seeds for the LM and backprop and 300 for t
 | Adding random units, 6 proposals of 25 | 0.854 ± 0.083 | 0.852 ± 0.085 |
 | Backprop, same architecture | 0.970 ± 0.002 | 0.617 ± 0.002 |
 
-Each criterion was committed before the LM runs it judges, and compares with 3 seeds of
-random search, committed with them. Three are **met**: the evaluations beat no evaluation (+0.213) and random search (+0.180), 6 proposals beat one
+Each of these four criteria was committed before the LM runs it judges, and compares with
+3 seeds of random search, committed with them. Three are **met**: the evaluations beat no evaluation (+0.213) and random search (+0.180), 6 proposals beat one
 (+0.170), and 6 proposals grow the small start past backprop on that start (+0.280). One
 is **not met**: growing it within a single proposal. Two of the 6 runs with 6 proposals
 stalled, at 0.724 and 0.739.
+
+The replication, 5 more runs from 1 hidden unit with 6 proposals, each on its own draw of
+the rings, has a criterion of its own, and is **met**: 5 runs reach 0.95, where 2 were
+needed. They average 0.972 ± 0.006, against 0.865 ± 0.074 for adding random units over
+1,000 draws.
 
 **[The `Decision` experiment](examples/supplanting_decision/README.md)** asks whether a
 network can do the job of an LM call. The dataset is Breast Cancer Wisconsin (Diagnostic),
@@ -182,11 +191,12 @@ trainable variable of a normal `fit()`.
 ## How language models were used
 
 - **In the experiments:** `openai/gpt-5.5` for every reported run, through litellm, and
-  the same model for the `Decision`. The rules speak of open-weights models: the organizer
+  the same model for the `Decision`. The five runs of the replication reach it through
+  OpenRouter, the others at OpenAI. The rules speak of open-weights models: the organizer
   confirmed on Discord, on 7 December 2026, that closed models may be used too. One pilot
   run on `openrouter/anthropic/claude-haiku-5.5` measured the cost.
-- **Spend:** $18.37 of LM calls, under the cap of €30 ($32.40) set for this work, which
-  both experiments check before each LM run. The two `results/` folders record $16.47,
+- **Spend:** $25.59 of LM calls, under the cap of €30 ($32.40) set for this work, which
+  both experiments check before each LM run. The two `results/` folders record $23.69,
   and the pilot, the development runs and the first full set of the rings cost $1.90.
 - **During development:** the author worked with Claude Code. Claude Opus 5.5 drafted the
   design, split it into tickets, reviewed every change and ran the experiments, and Claude

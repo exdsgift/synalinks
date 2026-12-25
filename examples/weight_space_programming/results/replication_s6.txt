@@ -1,0 +1,19 @@
+Epoch 1/6
+1/1 - 0s - 135s/step - agent_turns: 6.0000 - code_executions: 6.0000 - evaluations_used: 25.0000 - failed_proposals: 0.0000e+00 - rejected_candidates: 0.0000e+00 - reward: 0.9800 - val_reward: 0.9800
+1/1 - 135s - 135s/step - agent_turns: 6.0000 - code_executions: 6.0000 - evaluations_used: 25.0000 - failed_proposals: 0.0000e+00 - rejected_candidates: 0.0000e+00 - reward: 0.9800 - val_reward: 0.9800
+Epoch 2/6
+1/1 - 0s - 83s/step - agent_turns: 14.0000 - code_executions: 14.0000 - evaluations_used: 50.0000 - failed_proposals: 0.0000e+00 - rejected_candidates: 0.0000e+00 - reward: 0.9900 - val_reward: 0.9900
+1/1 - 83s - 83s/step - agent_turns: 14.0000 - code_executions: 14.0000 - evaluations_used: 50.0000 - failed_proposals: 0.0000e+00 - rejected_candidates: 0.0000e+00 - reward: 0.9900 - val_reward: 0.9900
+Epoch 3/6
+1/1 - 0s - 91s/step - agent_turns: 20.0000 - code_executions: 20.0000 - evaluations_used: 75.0000 - failed_proposals: 0.0000e+00 - rejected_candidates: 0.0000e+00 - reward: 0.9950 - val_reward: 0.9900
+1/1 - 92s - 92s/step - agent_turns: 20.0000 - code_executions: 20.0000 - evaluations_used: 75.0000 - failed_proposals: 0.0000e+00 - rejected_candidates: 0.0000e+00 - reward: 0.9950 - val_reward: 0.9900
+Epoch 4/6
+1/1 - 0s - 79s/step - agent_turns: 28.0000 - code_executions: 28.0000 - evaluations_used: 100.0000 - failed_proposals: 0.0000e+00 - rejected_candidates: 0.0000e+00 - reward: 0.9900 - val_reward: 0.9900
+1/1 - 80s - 80s/step - agent_turns: 28.0000 - code_executions: 28.0000 - evaluations_used: 100.0000 - failed_proposals: 0.0000e+00 - rejected_candidates: 0.0000e+00 - reward: 0.9900 - val_reward: 0.9900
+Epoch 5/6
+1/1 - 0s - 121s/step - agent_turns: 35.0000 - code_executions: 35.0000 - evaluations_used: 125.0000 - failed_proposals: 0.0000e+00 - rejected_candidates: 0.0000e+00 - reward: 0.9900 - val_reward: 0.9900
+1/1 - 121s - 121s/step - agent_turns: 35.0000 - code_executions: 35.0000 - evaluations_used: 125.0000 - failed_proposals: 0.0000e+00 - rejected_candidates: 0.0000e+00 - reward: 0.9900 - val_reward: 0.9900
+Epoch 6/6
+1/1 - 0s - 67s/step - agent_turns: 41.0000 - code_executions: 41.0000 - evaluations_used: 150.0000 - failed_proposals: 0.0000e+00 - rejected_candidates: 0.0000e+00 - reward: 0.9900 - val_reward: 0.9900
+1/1 - 68s - 68s/step - agent_turns: 41.0000 - code_executions: 41.0000 - evaluations_used: 150.0000 - failed_proposals: 0.0000e+00 - rejected_candidates: 0.0000e+00 - reward: 0.9900 - val_reward: 0.9900
+test accuracy 0.977, cost $1.4217 -> /home/gadurante/wsp-audit/replication/examples/weight_space_programming/results/rlm_h1_k6_new_b25_s6.json

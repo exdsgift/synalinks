@@ -28,6 +28,7 @@
 | (1+1)-ES, 1 hidden unit, budget 25 | 3 | 0.575 ± 0.054 | s0 0.516, s1 0.589, s2 0.621 |
 | (1+1)-ES, budget 25, 6 proposals | 3 | 0.833 ± 0.163 | s0 0.884, s1 0.964, s2 0.651 |
 | (1+1)-ES, 1 hidden unit, budget 25, 6 proposals | 3 | 0.591 ± 0.063 | s0 0.519, s1 0.634, s2 0.621 |
+| LM, 1 hidden unit, budget 25, 6 proposals, new data | 5 | 0.972 ± 0.006 | s3 0.970, s4 0.979, s5 0.966, s6 0.977, s7 0.967 |
 
 The standard deviation is the sample one (ddof = 1).
 
@@ -58,6 +59,11 @@ The standard deviation is the sample one (ddof = 1).
 | LM, 1 hidden unit, budget 25, 6 proposals | s0 | 1.1740 | 237,915 | 583 |
 | LM, 1 hidden unit, budget 25, 6 proposals | s1 | 1.3637 | 251,498 | 655 |
 | LM, 1 hidden unit, budget 25, 6 proposals | s2 | 1.4477 | 304,828 | 4994 |
+| LM, 1 hidden unit, budget 25, 6 proposals, new data | s3 | 1.0974 | 216,377 | 454 |
+| LM, 1 hidden unit, budget 25, 6 proposals, new data | s4 | 1.2679 | 244,021 | 493 |
+| LM, 1 hidden unit, budget 25, 6 proposals, new data | s5 | 1.6736 | 263,576 | 731 |
+| LM, 1 hidden unit, budget 25, 6 proposals, new data | s6 | 1.4217 | 249,191 | 589 |
+| LM, 1 hidden unit, budget 25, 6 proposals, new data | s7 | 1.7581 | 281,280 | 732 |
 
 ![Cost per LM run](cost.png)
 
@@ -119,6 +125,11 @@ Criterion: mean test accuracy of budget 25 ≥ budget 0 + 0.10 and > random sear
 | (1+1)-ES, 1 hidden unit, budget 25, 6 proposals | s0 | 1, 2 | 7 → 7 |
 | (1+1)-ES, 1 hidden unit, budget 25, 6 proposals | s1 | 1, 2 | 7 → 7 |
 | (1+1)-ES, 1 hidden unit, budget 25, 6 proposals | s2 | 1, 2 | 7 → 7 |
+| LM, 1 hidden unit, budget 25, 6 proposals, new data | s3 | 8, 2 | 7 → 42 |
+| LM, 1 hidden unit, budget 25, 6 proposals, new data | s4 | 64, 2 | 7 → 322 |
+| LM, 1 hidden unit, budget 25, 6 proposals, new data | s5 | 8, 2 | 7 → 42 |
+| LM, 1 hidden unit, budget 25, 6 proposals, new data | s6 | 64, 2 | 7 → 322 |
+| LM, 1 hidden unit, budget 25, 6 proposals, new data | s7 | 4, 2 | 7 → 22 |
 
 ## Growth verdict
 
@@ -220,7 +231,10 @@ baseline as there are LM runs, drawn at random, average at least as much as the 
 
 Criterion: in 5 new LM runs from the 1-hidden-unit start, with 6 proposals of 25 and each on its own draw of the rings, at least 2 end at a test accuracy ≥ 0.95.
 
-**Not decidable**: it needs the seeds 3, 4, 5, 6, 7, and has 0.
+**Met.**
+
+- Solved: 5 of 5 (needs ≥ 2)
+- (1+1)-ES that adds units, the search without LM that does it most often, solves 5.6% of 1000 seeds. At that rate it would solve 5 runs at least as often in less than 0.1% of the cases.
 
 ## Snippets flagged for manual review
 
@@ -365,6 +379,126 @@ Snippets run: 7. Flagged: 0.
 ### rlm_h1_k6_b25_s2, proposal 6
 
 Snippets run: 12. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s3, proposal 1
+
+Snippets run: 6. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s3, proposal 2
+
+Snippets run: 4. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s3, proposal 3
+
+Snippets run: 6. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s3, proposal 4
+
+Snippets run: 8. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s3, proposal 5
+
+Snippets run: 7. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s3, proposal 6
+
+Snippets run: 8. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s4, proposal 1
+
+Snippets run: 6. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s4, proposal 2
+
+Snippets run: 10. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s4, proposal 3
+
+Snippets run: 7. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s4, proposal 4
+
+Snippets run: 7. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s4, proposal 5
+
+Snippets run: 7. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s4, proposal 6
+
+Snippets run: 6. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s5, proposal 1
+
+Snippets run: 6. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s5, proposal 2
+
+Snippets run: 10. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s5, proposal 3
+
+Snippets run: 6. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s5, proposal 4
+
+Snippets run: 7. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s5, proposal 5
+
+Snippets run: 8. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s5, proposal 6
+
+Snippets run: 7. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s6, proposal 1
+
+Snippets run: 6. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s6, proposal 2
+
+Snippets run: 8. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s6, proposal 3
+
+Snippets run: 6. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s6, proposal 4
+
+Snippets run: 8. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s6, proposal 5
+
+Snippets run: 7. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s6, proposal 6
+
+Snippets run: 6. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s7, proposal 1
+
+Snippets run: 10. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s7, proposal 2
+
+Snippets run: 7. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s7, proposal 3
+
+Snippets run: 8. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s7, proposal 4
+
+Snippets run: 7. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s7, proposal 5
+
+Snippets run: 7. Flagged: 0.
+
+### rlm_h1_k6_new_b25_s7, proposal 6
+
+Snippets run: 6. Flagged: 0.
 
 ### rlm_k6_b25_s0, proposal 1
 

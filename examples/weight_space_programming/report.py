@@ -439,12 +439,13 @@ def replication_verdict(runs, many):
         math.comb(count, k) * rate**k * (1 - rate) ** (count - k)
         for k in range(solved, count + 1)
     )
+    share = "less than 0.1%" if luck < 0.001 else f"{luck:.1%}"
     return (
         f"{outcome(solved >= REPLICATION_NEEDED)}\n\n"
         f"- Solved: {solved} of {count} (needs ≥ {REPLICATION_NEEDED})\n"
         f"- {STRATEGIES[key.split('_')[0]]}, the search without LM that does it most "
         f"often, solves {rate:.1%} of {len(many['new_data'][key])} seeds. At that rate it "
-        f"would solve {count} runs at least as often in {luck:.1%} of the cases."
+        f"would solve {count} runs at least as often in {share} of the cases."
     )
 
 

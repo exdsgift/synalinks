@@ -565,6 +565,11 @@ class ReportTest(testing.TestCase):
         self.assertIn("solves 5.0% of 100 seeds", text)
         self.assertIn("as often in 2.3% of", text)
 
+    def test_the_replication_never_calls_a_chance_zero(self):
+        text = self._replication([0.97] * 5)
+
+        self.assertIn("as often in less than 0.1% of", text)
+
     def test_the_replication_does_not_judge_a_run_whose_calls_failed(self):
         text = self._replication([0.97, 0.97, 0.7, 0.7, 0.7], failed_calls={5: 2})
 
