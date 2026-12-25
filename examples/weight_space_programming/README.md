@@ -9,7 +9,11 @@ small to solve the task, so that the agent has to grow it (see [Growth](#growth-
 A third set makes 6 proposals in one run, each from the best network so far, on both
 starts (see [Several proposals per run](#several-proposals-per-run)). A last set compares
 every LM condition with an evolution strategy that climbs, at the same budget (see
-[Against an evolution strategy](#against-an-evolution-strategy)).
+[Against an evolution strategy](#against-an-evolution-strategy)). Two later sections test
+those results: the baselines run on
+[hundreds of seeds](#against-hundreds-of-seeds-and-searches-that-add-units), with searches
+that can add units, and a [replication on new data](#replication-of-the-growth-on-new-data)
+is registered.
 
 The pieces come from this branch:
 - `NeuralNetwork`, a Synalinks module that holds a Keras network as a trainable
@@ -282,12 +286,14 @@ hand-written hypotheses and their evaluation.
   starting weights and barely moves in 25 or 50 tries. A (1+1)-ES that climbs reaches
   0.687 with 25 evaluations, 0.03 below the LM, within the spread of 3 seeds, and is
   ahead at 10 (see [Against an evolution strategy](#against-an-evolution-strategy)).
-- **Three seeds are few.** The first full set gave 0.661 ± 0.100 at budget 25
+- **Three seeds are few**, for the baselines too: over 300 seeds random search averages
+  0.576 at budget 25, not 0.537. The first full set gave 0.661 ± 0.100 at budget 25
   ([`d13e58c2`](https://github.com/exdsgift/synalinks/commit/d13e58c2)), this one 0.717 ± 0.043. At budget 50 the seeds range from 0.718 to 0.955.
 - **Budget 10 is no better than random search**, and below the evolution strategy.
 - **The agent grows networks only a little** (see [Growth](#growth-a-start-too-small-to-solve-the-task)).
-- **Backprop is far ahead** (0.970). The case for this method is a network that has to
-  grow or has to be readable, not accuracy.
+- **Backprop is far ahead**: 0.970, where 0.977 is the best that any classifier can expect
+  on these rings. The case for this method is a network that has to be readable, not
+  accuracy.
 
 ## Growth: a start too small to solve the task
 
@@ -498,6 +504,10 @@ What these results do not show:
 - **The budget is six times larger.** A run spends 150 evaluations, against 25 for the
   single-proposal runs. Random search with the same 6 × 25 is the baseline that matches
   it, and it reaches 0.737 and 0.583.
+- **The random search of criterion B cannot add a unit**, and neither can backprop. A
+  search that can reaches 0.852 (see
+  [below](#against-hundreds-of-seeds-and-searches-that-add-units)). In the figure, the
+  lines of the three searches are means over 300 seeds.
 - **Backprop is still ahead from the default start**: 0.970 against 0.894, with one seed
   in three stalled at 0.724.
 - **Three seeds.** The per-seed spread is wide, from 0.724 to 0.983 on the same start.
@@ -543,14 +553,15 @@ What this set shows:
 - **On the default start, the ES comes close.** With 25 evaluations it reaches 0.687,
   0.03 below the LM, a gap smaller than the spread of either over 3 seeds. With 10 it is
   ahead, 0.632 against 0.523. The LM leads by 0.06 at 50 and with 6 proposals, where the
-  spreads are 0.10 to 0.16. Most of the lead over random search comes from climbing, not
-  from the LM.
+  spreads are 0.10 to 0.16. At 25 and 50 evaluations, more than half of the lead over
+  random search comes from climbing, not from the LM.
 - **Black-box search can solve the rings.** With 6 proposals of 25, ES seed 1 reaches
   0.964, near the LM's best seeds at 0.983 and 0.976.
-- **Where the network has to grow, the LM is far ahead.** From the 1-hidden-unit start,
-  the ES stays at 0.575 with one proposal and 0.591 with six, the level of random search
+- **Where the network has to grow, a search that cannot grow it is stuck.** From the
+  1-hidden-unit start, the ES stays at 0.575 with one proposal and 0.591 with six, the level of random search
   and of backprop (0.617): one unit cannot separate the rings, whatever its weights.
-  With 6 proposals the LM grew the network in every seed and reached 0.897.
+  With 6 proposals the LM grew the network in every seed and reached 0.897. The next
+  section gives the search the same freedom.
 
 ## Against hundreds of seeds, and searches that add units
 

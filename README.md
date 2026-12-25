@@ -5,24 +5,26 @@ This fork is a submission to the
 A language model (LM) writes the weights and the architecture of a small neural network
 by hand, with no gradient, inside a normal Synalinks `fit()`.
 
-![Test accuracy after each of 6 proposals: from 8 hidden units the LM climbs from 0.73 to 0.89 and backprop is at 0.97; from 1 hidden unit the LM grows the network and reaches 0.90, while random search, the evolution strategy and backprop stay near 0.6](examples/weight_space_programming/results/proposals.png)
+![Test accuracy after each of 6 proposals: from 8 hidden units the LM climbs from 0.73 to 0.89 and backprop is at 0.97; from 1 hidden unit the LM grows the network and reaches 0.90, a search that adds random units reaches 0.85, while random search, the evolution strategy and backprop stay near 0.6](examples/weight_space_programming/results/proposals.png)
 
-*Two noisy rings to tell apart, 25 evaluations per proposal. Bold lines are means over 3
-seeds, thin lines are the seeds. On the right, the start is too small for the task: only
-the LM can change the architecture.*
+*Two noisy rings to tell apart, 25 evaluations per proposal. The LM and backprop are means
+over 3 seeds, the searches over 300, and the thin lines are the LM runs. On the right, the
+start is too small for the task: only the LM and the dark grey search can add units.*
 
-**In short.** Accuracies are on held-out test rows, as means over 3 seeds, with
-`openai/gpt-5.5`.
+**In short.** Accuracies are on held-out test rows, with `openai/gpt-5.5`: means over 3
+seeds for the LM, and over 300 for the baselines that cost nothing.
 - **The evaluations help.** On the rings, whose fields mean nothing, 25 evaluations take
-  the agent from chance level, 0.504, to 0.717, and 6 rounds of them to 0.894.
+  the agent from chance level, 0.504, to 0.717, and 6 rounds of them to 0.894. Random
+  search with the same evaluations reaches 0.576 and 0.725, and does as well as the LM by
+  luck less than once in 100.
 - **It grows a network that is too small.** From 1 hidden unit it added units in 3 of 3
-  seeds and reached 0.897. The searches that keep the architecture stay near 0.6.
+  seeds and reached 0.897, where the searches that keep the architecture stay near 0.6.
 - **The network can be read.** The four best runs draw a polygon around the inner ring,
   with one side per ReLU unit, so growing the network adds sides (figure below).
 - **A network can replace a `Decision`.** On a medical dataset, a network written from the
-  descriptions of the fields and 64 labelled rows scores 0.905, against 0.945 for one run
-  of the `Decision`. A prediction then costs nothing and takes milliseconds, not $0.014
-  and 7.5 s.
+  descriptions of the fields and 64 labelled rows scores 0.905, and one written from the
+  descriptions alone 0.922, against 0.945 for one run of the `Decision`. A prediction then
+  costs nothing and takes milliseconds, not $0.014 and 7.5 s.
 - **Synalinks gained four fixes** found along the way, all merged upstream.
 
 ![The border that three networks of one run draw between the rings: a square with 4 hidden units, an octagon with 8, a 32-sided polygon close to a circle with 32](examples/weight_space_programming/results/polygons.png)
@@ -31,15 +33,22 @@ the LM can change the architecture.*
 
 **What it does not show.**
 - **It does not replace backprop where there are gradients.** On the rings, backprop
-  reaches 0.970 from 8 hidden units, and 0.935 from 3, chosen by hand. On the medical
-  dataset, with its inputs scaled, it is behind the agent with 16 labelled rows (0.730
-  against 0.807, mostly from one seed) and level with it from 64.
-- **It is not clearly better than a simple search that climbs**, when the network is large
-  enough from the start. From 8 hidden units a (1+1)-ES is ahead with 10 evaluations
-  (0.632 against 0.523) and within the spread of 3 seeds with 25 (0.687 against 0.717).
+  reaches 0.970 from 8 hidden units, and 0.935 from 3, chosen by hand. The best that any
+  classifier can expect there is 0.977.
+- **It is not clearly better than a simple search that climbs.** From 8 hidden units a
+  (1+1)-ES is ahead with 10 evaluations (0.596 against 0.523). With 25 it averages 0.659,
+  and does as well as the LM (0.717) by luck in 11% of the cases.
+- **Growing does not need an LM.** A search that adds random units goes from 1 hidden unit
+  to 0.852, and does as well as the LM by luck in 19% of the cases. The LM passed 0.95 in 2
+  runs of 3, that search in 5% of its seeds. A
+  [replication on new data](examples/weight_space_programming/README.md#replication-of-the-growth-on-new-data),
+  with its criterion committed first, tests that difference. It has not run yet.
+- **With labels, it does not beat logistic regression.** On the same labelled rows of the
+  medical dataset, logistic regression scores 0.778 with 16, 0.920 with 64 and 0.935 with
+  256, against 0.807, 0.905 and 0.933 for the agent.
 
-The case for this method is a network that has to grow or has to be readable, or fields
-whose meaning is known and labels that are few.
+The case for this method is narrow: a network that has to be readable, or fields whose
+meaning is known and no labels.
 
 ## The approach
 
@@ -66,21 +75,23 @@ The two that matter most:
 
 **[The rings experiment](examples/weight_space_programming/README.md)** asks whether the
 evaluations help, and whether several proposals in a row can grow a network. Test
-accuracy from the two starts:
+accuracy from the two starts, over 3 seeds for the LM and backprop and 300 for the searches:
 
 | Condition | 8 hidden units | 1 hidden unit |
 | --- | --- | --- |
 | LM, no evaluation | 0.504 ± 0.006 | not run |
 | LM, 25 evaluations | 0.717 ± 0.043 | 0.656 ± 0.054 |
 | **LM, 6 proposals of 25** | **0.894 ± 0.148** | **0.897 ± 0.137** |
-| Random search, 25 evaluations | 0.537 ± 0.039 | 0.583 ± 0.053 |
-| Random search, 6 proposals of 25 | 0.737 ± 0.049 | 0.583 ± 0.053 |
-| (1+1)-ES, 25 evaluations | 0.687 ± 0.056 | 0.575 ± 0.054 |
-| (1+1)-ES, 6 proposals of 25 | 0.833 ± 0.163 | 0.591 ± 0.063 |
+| Random search, 25 evaluations | 0.576 ± 0.052 | 0.535 ± 0.045 |
+| Random search, 6 proposals of 25 | 0.725 ± 0.094 | 0.575 ± 0.058 |
+| (1+1)-ES, 25 evaluations | 0.659 ± 0.078 | 0.593 ± 0.049 |
+| (1+1)-ES, 6 proposals of 25 | 0.791 ± 0.106 | 0.624 ± 0.025 |
+| Adding random units, 25 evaluations | not run | 0.646 ± 0.081 |
+| Adding random units, 6 proposals of 25 | 0.855 ± 0.082 | 0.852 ± 0.085 |
 | Backprop, same architecture | 0.970 ± 0.002 | 0.617 ± 0.002 |
 
-Each criterion was committed before the LM runs it judges. Three are **met**: the
-evaluations beat no evaluation (+0.213) and random search (+0.180), 6 proposals beat one
+Each criterion was committed before the LM runs it judges, and compares with 3 seeds of
+random search, committed with them. Three are **met**: the evaluations beat no evaluation (+0.213) and random search (+0.180), 6 proposals beat one
 (+0.170), and 6 proposals grow the small start past backprop on that start (+0.280). One
 is **not met**: growing it within a single proposal. Two of the 6 runs with 6 proposals
 stalled, at 0.724 and 0.739.
@@ -96,10 +107,15 @@ network can do the job of an LM call. The dataset is Breast Cancer Wisconsin (Di
 | LM, 25 evaluations | 0.807 ± 0.158 | 0.905 ± 0.018 | 0.933 ± 0.010 |
 | Backprop, raw inputs | 0.722 ± 0.138 | 0.887 ± 0.029 | 0.913 ± 0.028 |
 | Backprop, scaled inputs (extra) | 0.730 ± 0.130 | 0.915 ± 0.015 | 0.940 ± 0.013 |
+| Logistic regression, same rows (extra) | 0.778 ± 0.142 | 0.920 ± 0.035 | 0.935 ± 0.013 |
+| Logistic regression, 300 draws (extra) | 0.858 ± 0.081 | 0.920 ± 0.022 | 0.938 ± 0.011 |
 
 - **Its criterion is met as registered**, against backprop on the raw inputs: +0.085 at
   N = 16, +0.018 at N = 64, and at most 0.05 below the `Decision`. Scaled inputs, a
-  stronger baseline added after the runs, would fail it at N = 64 by 0.010.
+  stronger baseline added after the runs, would fail it at N = 64 by 0.010, and logistic
+  regression by 0.015.
+- **The three draws at N = 16 are hard ones.** Over 300 draws every method gains 0.08 to
+  0.11, so the lead there does not show a domain prior.
 - **The descriptions of the fields do the work**, not the evaluations, and part of it is
   recall: 4 of the 12 runs name this public dataset or write down its class means.
 - **One run is excluded.** The agent loaded the dataset from scikit-learn, which the
@@ -124,11 +140,38 @@ python replay.py rlm_h1_k6_b25_s0  # about 2 min
 ```
 
 `report.py` rebuilds `results/summary.md` and the figures from the committed results, and
-`git status` on the host then shows no change. `replay.py` runs the LM run of the figure
+`git status` on the host then shows no change. `many_seeds.py` there, and `many_draws.py`
+in `examples/supplanting_decision`, run the free baselines on hundreds of seeds again. `replay.py` runs the LM run of the figure
 above again, with the recorded messages of the agent in place of the language model, and
 checks every proposal against the record. On Linux or Apple silicon, `uv sync --extra neural`
 and `uv run` also work on the host. The `Rerun` section of each example README gives
 every other command, the language model runs included.
+
+## Related work
+
+The idea comes from [the post that introduced weight space
+programming](https://rikiyat.github.io/blog/weight-space-programming/). The papers read for
+this work, most of them preprints of the last weeks, point the same way as the results
+above:
+- **Feedback helps, moderately.** Up to ten evaluations raise the mean test score on 64 and
+  60 of 74 biomedical tasks, for two models ([BioWSP](https://arxiv.org/abs/2612.10537)).
+- **Simple baselines are strong.** With 1,401 evaluations of a 25-parameter network, 7 and
+  9 of 11 numerical methods end ahead of the LM on two of three targets, though the LM leads
+  early ([2612.22787](https://arxiv.org/abs/2612.22787)). On X-rays, the network written by
+  the LM beats the best of 100 random ones, but a fixed bank of filters scores 0.893
+  against its 0.847 and 0.859 ([2612.08165](https://arxiv.org/abs/2612.08165)).
+- **The LM itself stays ahead of the network it writes**: +0.043 AUC, on 9 of 9 tables
+  published after its training. The same paper finds +0.046 from the meaning of the fields
+  ([2612.26234](https://arxiv.org/abs/2612.26234)).
+- **Public datasets are remembered.** GPT-3.5 completes the header of the medical dataset
+  used here without an error ([AutoElicit](https://arxiv.org/abs/2411.17284)).
+- **Growing from a small network is an old idea** in evolutionary search
+  ([NEAT](https://nn.cs.utexas.edu/downloads/papers/stanley.ec02.pdf)) and in training
+  ([Net2Net](https://arxiv.org/abs/1511.05641)).
+
+In the works read, we did not find growth from a start that is too small tested against a
+search without an LM, nor the method inside a framework, as a trainable variable of a
+normal `fit()`.
 
 ## How language models were used
 
@@ -142,8 +185,9 @@ every other command, the language model runs included.
 - **During development:** the author worked with Claude Code. Claude Opus 5.5 drafted the
   design, split it into tickets, reviewed every change and ran the experiments, and Claude
   Sonnet 5.5 and Claude Opus 5.5 sessions implemented the tickets. Claude Opus 5.6 audited
-  the result, fixed what it found and added the scaled baseline and the replay. The
-  author made the decisions. Commits carry a `Co-Authored-By` trailer.
+  the result, fixed what it found, and added the scaled baseline, the replay and the
+  baselines on hundreds of seeds. The author made the decisions. Commits carry a
+  `Co-Authored-By` trailer.
 
 ## Prior work and what this adds
 
