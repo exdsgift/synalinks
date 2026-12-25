@@ -624,6 +624,11 @@ runs:
 - **Runs.** Five, with `openai/gpt-5.5` and seeds 3 to 7. Each draws its own rings
   (`--new-data`, data seed = run seed), so a run no longer shares its 200 training rows
   and its test rows with the others.
+- **Provider.** The model is called through OpenRouter
+  (`openrouter/openai/gpt-5.5`), where the earlier runs called OpenAI. This is the one
+  point settled after that commit, also before any run. OpenRouter may serve the model
+  from OpenAI or from Azure, so a small difference from the earlier runs cannot be
+  ruled out.
 - **Criterion.** At least 2 of the 5 end at a test accuracy of 0.95 or more. The best
   regular triangle around the center gets 0.892, and the best square 0.955.
 - **Comparison.** On 1,000 new draws of the rings, the ES that adds units passes 0.95 in
@@ -694,7 +699,8 @@ The baselines on hundreds of seeds take about 1 minute on 10 cores:
 uv run python many_seeds.py
 ```
 
-The LM runs need `OPENAI_API_KEY`. `run_rlm.py` reads the key variable of the model's
+The LM runs need `OPENAI_API_KEY`, and the replication, the last loop below,
+`OPENROUTER_API_KEY`. `run_rlm.py` reads the key variable of the model's
 provider: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`. Each run adds up
 the money spent so far, as the cost paragraph above describes, and refuses to start if
 one more run could pass the cap of 32.40 dollars. The committed results count as spent,
@@ -708,7 +714,7 @@ mkdir -p results/excluded && mv results/rlm_*.json results/trajectories results/
 for b in 0 10 25 50; do for s in 0 1 2; do uv run python run_rlm.py --budget $b --seed $s --model openai/gpt-5.5 --projected-cost 1.00; done; done
 for s in 0 1 2; do uv run python run_rlm.py --budget 25 --seed $s --hidden 1 --model openai/gpt-5.5 --projected-cost 1.00; done
 for h in 8 1; do for s in 0 1 2; do uv run python run_rlm.py --budget 25 --seed $s --hidden $h --proposals 6 --model openai/gpt-5.5 --projected-cost 1.50; done; done
-for s in 3 4 5 6 7; do uv run python run_rlm.py --budget 25 --seed $s --hidden 1 --proposals 6 --new-data --model openai/gpt-5.5 --projected-cost 1.70 2>&1 | tee -a results/replication_s$s.txt; done
+for s in 3 4 5 6 7; do uv run python run_rlm.py --budget 25 --seed $s --hidden 1 --proposals 6 --new-data --model openrouter/openai/gpt-5.5 --projected-cost 1.70 2>&1 | tee -a results/replication_s$s.txt; done
 uv run python report.py
 ```
 
