@@ -57,7 +57,12 @@ async def main(name, results=RESULTS):
     hidden = (recorded["start_parameters"] - 2) // 5
     with mock.patch("litellm.acompletion", side_effect=replies):
         _, _, records, _ = await task.run(
-            optimizer, recorded["seed"], hidden, len(trajectories), recorder
+            optimizer,
+            recorded["seed"],
+            hidden,
+            len(trajectories),
+            recorder,
+            recorded.get("data_seed", task.DATA_SEED),
         )
     totals = {counter: getattr(optimizer, counter) for counter in COUNTERS}
     check(name, {"proposals": records, **totals}, recorded)

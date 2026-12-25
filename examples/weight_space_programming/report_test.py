@@ -503,6 +503,83 @@ class ReportTest(testing.TestCase):
     def test_the_es_section_is_left_out_without_es_runs(self):
         self.assertNotIn("(1+1)-ES", self._report(**CRITERION_RUNS))
 
+    def _many(self, results, fixed=(), new_data=()):
+        """Write the many-seed results: a list per seed, the accuracy after each proposal."""
+        many = {"fixed": dict(fixed), "new_data": dict(new_data)}
+        (results / "many_seeds.json").write_text(json.dumps(many))
+        return results
+
+    def test_the_many_seeds_of_a_baseline_stand_next_to_the_lm(self):
+        # One seed in four reaches the mean of the LM, 0.8: three draws that average it
+        # are three times that seed, once in 64.
+        seeds = [[0.8], [0.6], [0.6], [0.6]] * 25
+        results = self._many(self._results(**CRITERION_RUNS), {"es_b25": seeds})
+
+        text = self._report(results)
+
+        self.assertIn(
+            "| budget 25 | 0.800 | (1+1)-ES | 0.650 ± 0.087 | 0.600 to 0.800 | 0% | 2% |",
+            text,
+        )
+        # The registered verdict still compares with the committed three seeds.
+        self.assertIn("Budget 25 minus random search 25: +0.200", text)
+
+    def test_the_chance_counts_the_draws_at_least_as_good_as_the_lm(self):
+        self.assertEqual(report.chance([0.7, 0.7, 0.7], [0.7] * 10), 1.0)
+        self.assertEqual(report.chance([0.7, 0.7, 0.8], [0.7] * 10), 0.0)
+        self.assertAlmostEqual(report.chance([0.9], [0.9, 0.5]), 0.5, delta=0.01)
+
+    def _replication(self, accuracies, rate=0.05):
+        results = Path(self.get_temp_dir())
+        for seed, accuracy in enumerate(accuracies, 3):
+            run = {"seed": seed, "test_accuracy": accuracy, "cost": 1.0}
+            run |= {"total_tokens": 1, "wall_seconds": 1.0}
+            run["proposals"] = [{"test_accuracy": accuracy}] * 6
+            (results / f"{report.REPLICATION}_s{seed}.json").write_text(json.dumps(run))
+        solved = round(100 * rate)
+        # The weaker of the two searches must not set the rate.
+        new_data = {
+            "grow_h1_k6_b25": [[0.96]] * solved + [[0.8]] * (100 - solved),
+            "add_h1_k6_b25": [[0.8]] * 100,
+        }
+        text = self._report(self._many(results, new_data=new_data))
+        return text.split("## Replication of the growth")[1]
+
+    def test_the_replication_is_met_from_two_solved_runs_in_five(self):
+        for accuracies, met in (
+            ([0.95, 0.96, 0.7, 0.7, 0.7], True),
+            ([0.949, 0.96, 0.9, 0.9, 0.9], False),
+        ):
+            with self.subTest(accuracies):
+                text = self._replication(accuracies)
+
+                self.assertEqual("**Met.**" in text, met)
+                self.assertEqual("**Not met**" in text, not met)
+
+    def test_the_replication_gives_the_chance_of_the_strongest_growing_search(self):
+        text = self._replication([0.97, 0.97, 0.7, 0.7, 0.7])
+
+        self.assertIn("Solved: 2 of 5 (needs ≥ 2)", text)
+        # 1 - 0.95^5 - 5 * 0.05 * 0.95^4
+        self.assertIn("solves 5.0% of 100 seeds", text)
+        self.assertIn("as often in 2.3% of", text)
+
+    def test_the_replication_needs_its_five_seeds(self):
+        text = self._replication([0.97, 0.97])
+
+        self.assertIn("**Not decidable**: it needs the seeds 3, 4, 5, 6, 7", text)
+
+    def test_the_replication_does_not_touch_the_registered_growth_verdict(self):
+        results = self._many(self._results(**SOLVING_RUNS))
+        run = json.loads((results / "rlm_h1_k6_b25_s0.json").read_text())
+        for seed in report.REPLICATION_SEEDS:
+            run |= {"seed": seed, "test_accuracy": 0.5}
+            (results / f"{report.REPLICATION}_s{seed}.json").write_text(json.dumps(run))
+
+        criterion_b = self._report(results).split("### Criterion B")[1]
+
+        self.assertIn("Proposal 6 minus backprop: +0.320", criterion_b)
+
     def test_a_trajectory_of_several_proposals_is_reviewed_by_proposal(self):
         results = self._results(**ITERATING_RUNS)
         (results / "trajectories").mkdir()

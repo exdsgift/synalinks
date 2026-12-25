@@ -15,7 +15,9 @@ import numpy as np
 import synalinks
 from synalinks.src.optimizers.weight_space_programmer import CONTENT_KEYS
 
-DATA_SEED = 0  # the same data for every run: the run seed does not touch it
+# The same data for every run: the run seed does not touch it. Only the replication of the
+# growth result draws new data.
+DATA_SEED = 0
 NOISE = 0.25  # standard deviation of the radius
 SPLIT_SIZES = (200, 200, 1000)  # train, validation, test
 LABELS = ("a", "b")
@@ -49,17 +51,18 @@ def _split(rng, size):
     return x, y
 
 
-def make_data():
+def make_data(data_seed=DATA_SEED):
     """The (x, y) of the train, validation and test splits."""
-    rng = np.random.default_rng(DATA_SEED)
+    rng = np.random.default_rng(data_seed)
     return [_split(rng, size) for size in SPLIT_SIZES]
 
 
-def variant(hidden, proposals=1):
-    """The tag a result file name gets when the start or the number of proposals is not
-    the default one."""
+def variant(hidden, proposals=1, new_data=False):
+    """The tag a result file name gets when the start, the number of proposals or the data
+    are not the default ones."""
     start = "" if hidden == HIDDEN else f"_h{hidden}"
-    return start + (f"_k{proposals}" if proposals > 1 else "")
+    start += f"_k{proposals}" if proposals > 1 else ""
+    return start + ("_new" if new_data else "")
 
 
 def starting_network(seed, hidden=HIDDEN):
@@ -145,7 +148,9 @@ async def _test_accuracy(program, x, y):
     return metrics["reward"]  # the mean of ExactMatch is the accuracy
 
 
-async def run(optimizer, seed, hidden=HIDDEN, proposals=1, recorder=None):
+async def run(
+    optimizer, seed, hidden=HIDDEN, proposals=1, recorder=None, data_seed=DATA_SEED
+):
     """Train the program with `optimizer`, and return its test accuracy, the size of the
     network it keeps next to the one it started from, a record of each proposal and its
     trajectory.
@@ -155,7 +160,7 @@ async def run(optimizer, seed, hidden=HIDDEN, proposals=1, recorder=None):
     `population_size=1` each proposal starts from the best child so far. A caller that
     wants the networks themselves passes its own `recorder`.
     """
-    (x_train, y_train), (x_val, y_val), (x_test, y_test) = make_data()
+    (x_train, y_train), (x_val, y_val), (x_test, y_test) = make_data(data_seed)
     program = await build_program(seed, hidden)
     start = _size(program)
     program.compile(reward=synalinks.rewards.ExactMatch(), optimizer=optimizer)

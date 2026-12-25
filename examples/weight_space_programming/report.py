@@ -14,9 +14,14 @@ random search 25, and the growth verdict needs the LM at budget 25, random searc
 backprop on the 1-hidden-unit start. Criterion A of the proposals needs the LM and random
 search with 6 proposals on the default start, and criterion B the same on the
 1-hidden-unit start, with backprop there.
+
+Two sections read `many_seeds.json`, which `many_seeds.py` writes: the LM next to hundreds
+of seeds of each baseline, and the replication of the growth on new data, which needs its
+five LM runs.
 """
 
 import json
+import math
 from pathlib import Path
 from statistics import mean, stdev
 
@@ -26,6 +31,7 @@ matplotlib.use("Agg")  # no display: the script also runs in a container
 import matplotlib.pyplot as plt
 import numpy as np
 import task
+from many_seeds import STRATEGIES
 
 RESULTS = Path(__file__).parent / "results"
 # The conditions in table order, by the file name without its `_s<seed>.json`. Any
@@ -59,9 +65,17 @@ CONDITIONS = {
     "es_h1_b25": "(1+1)-ES, 1 hidden unit, budget 25",
     "es_k6_b25": "(1+1)-ES, budget 25, 6 proposals",
     "es_h1_k6_b25": "(1+1)-ES, 1 hidden unit, budget 25, 6 proposals",
+    # The replication: every run draws its own rings.
+    "rlm_h1_k6_new_b25": "LM, 1 hidden unit, budget 25, 6 proposals, new data",
 }
 # By family.
-COLORS = {"rlm": "#257de0", "random": "#f47230", "es": "#8e44ad", "backprop": "#00b894"}
+COLORS = {
+    "rlm": "#257de0",
+    "random": "#f47230",
+    "es": "#8e44ad",
+    "add": "#4a4a4a",
+    "backprop": "#00b894",
+}
 SEEDS = 3  # per condition of the criterion
 MARGIN = 0.10  # accuracy points that budget 25 must gain over budget 0
 CRITERION = (
@@ -89,10 +103,33 @@ SOLVING_CRITERION = (
     f"accuracy is ≥ the mean of backprop + {MARGIN:.2f} and > random search "
     f"({PROPOSALS} proposals of 25), {SEEDS} seeds each"
 )
-# Per start: the LM, random search, the (1+1)-ES, backprop.
+# The replication of the growth, fixed before its runs: the searches of criterion B cannot
+# add a unit, so it says nothing against one that can.
+REPLICATION = "rlm_h1_k6_new_b25"
+REPLICATION_SEEDS = (3, 4, 5, 6, 7)
+REPLICATION_SOLVED = 0.95  # above a triangle (0.892), below the best possible (0.977)
+REPLICATION_NEEDED = 2
+REPLICATION_CRITERION = (
+    f"in {len(REPLICATION_SEEDS)} new LM runs from the 1-hidden-unit start, with "
+    f"{PROPOSALS} proposals of 25 and each on its own draw of the rings, at least "
+    f"{REPLICATION_NEEDED} end at a test accuracy ≥ {REPLICATION_SOLVED:.2f}"
+)
+# Per start: the LM, random search, the (1+1)-ES, a search that adds units, backprop.
 STARTS = {
-    "8 hidden units": ("rlm_k6_b25", "random_k6_b25", "es_k6_b25", "backprop"),
-    "1 hidden unit": ("rlm_h1_k6_b25", "random_h1_k6_b25", "es_h1_k6_b25", "backprop_h1"),
+    "8 hidden units": (
+        "rlm_k6_b25",
+        "random_k6_b25",
+        "es_k6_b25",
+        "add_k6_b25",
+        "backprop",
+    ),
+    "1 hidden unit": (
+        "rlm_h1_k6_b25",
+        "random_h1_k6_b25",
+        "es_h1_k6_b25",
+        "add_h1_k6_b25",
+        "backprop_h1",
+    ),
 }
 GROWING = "rlm_h1_k6_b25_s0"  # the run `polygons.png` draws: 1 unit, then 4, 8 and 32
 FLAGGED = ("grad", "lstsq", "optimize", "fit(", "epoch")  # in a snippet, any case
@@ -334,6 +371,89 @@ accuracy of each LM condition next to the (1+1)-ES with the same evaluations and
 """
 
 
+def chance(lm, seeds):
+    """How often as many draws from `seeds` as there are LM runs average at least as much."""
+    draws = np.random.default_rng(0).choice(seeds, (100_000, len(lm))).mean(axis=1)
+    return float((draws >= mean(lm) - 1e-6).mean())
+
+
+def many_seeds_section(runs, many):
+    """Each LM condition next to hundreds of seeds of the baselines, or nothing."""
+    rows = []
+    for key, group in runs.items():
+        tag = key.removeprefix("rlm")
+        for strategy, label in STRATEGIES.items() if key.startswith("rlm") else ():
+            if (curves := many.get("fixed", {}).get(f"{strategy}{tag}")) is None:
+                continue
+            lm = [r["test_accuracy"] for r in group]
+            seeds = [curve[-1] for curve in curves]
+            low, high = np.percentile(seeds, [10, 90])
+            solved = np.mean(np.array(seeds) >= REPLICATION_SOLVED)
+            rows.append(
+                [
+                    CONDITIONS[key].removeprefix("LM, "),
+                    f"{mean(lm):.3f}",
+                    label,
+                    mean_std(seeds),
+                    f"{low:.3f} to {high:.3f}",
+                    f"{solved:.0%}",
+                    "< 1%" if (luck := chance(lm, seeds)) < 0.01 else f"{luck:.0%}",
+                ]
+            )
+    if not rows:
+        return ""
+    header = ["Condition", "LM", "Baseline", "Mean ± std", "10% to 90% of the seeds"]
+    header += [f"Reach {REPLICATION_SOLVED:.2f}", "As good as the LM by luck"]
+    return f"""## Against hundreds of seeds
+
+`many_seeds.py` runs the baselines again on 300 seeds each, on the same data, and adds
+some stronger ones. A declared extra, added after every LM run above: the verdicts still
+compare with the 3 committed seeds. The last column is how often as many seeds of the
+baseline as there are LM runs, drawn at random, average at least as much as the LM.
+
+{table(header, rows)}
+
+"""
+
+
+def replication_verdict(runs, many):
+    """The text of the verdict on the replication, on new data."""
+    group = runs.get(REPLICATION, [])
+    if tuple(r["seed"] for r in group) != REPLICATION_SEEDS:
+        needed = ", ".join(map(str, REPLICATION_SEEDS))
+        return f"**Not decidable**: it needs the seeds {needed}, and has {len(group)}."
+    solved = sum(round(r["test_accuracy"], 6) >= REPLICATION_SOLVED for r in group)
+    rates = {
+        key: np.mean([curve[-1] >= REPLICATION_SOLVED for curve in curves])
+        for key, curves in many["new_data"].items()
+    }
+    key = max(rates, key=rates.get)
+    rate, count = rates[key], len(group)
+    luck = sum(
+        math.comb(count, k) * rate**k * (1 - rate) ** (count - k)
+        for k in range(solved, count + 1)
+    )
+    return (
+        f"{outcome(solved >= REPLICATION_NEEDED)}\n\n"
+        f"- Solved: {solved} of {count} (needs ≥ {REPLICATION_NEEDED})\n"
+        f"- {STRATEGIES[key.split('_')[0]]}, the search without LM that does it most "
+        f"often, solves {rate:.1%} of {len(many['new_data'][key])} seeds. At that rate it "
+        f"would solve {count} runs at least as often in {luck:.1%} of the cases."
+    )
+
+
+def replication_section(runs, many):
+    if not many.get("new_data"):
+        return ""
+    return f"""## Replication of the growth, on new data
+
+Criterion: {REPLICATION_CRITERION}.
+
+{replication_verdict(runs, many)}
+
+"""
+
+
 def snippets(trajectory):
     """The code of each `run_python_code` call in the messages of a trajectory."""
     for message in trajectory:
@@ -372,7 +492,7 @@ def review_section(trajectories):
     return "\n\n".join(parts) or "No trajectory."
 
 
-def summary(runs, trajectories):
+def summary(runs, trajectories, many):
     flagged = ", ".join(f"`{word}`" for word in FLAGGED)
     return f"""# Weight space programming results
 
@@ -396,7 +516,9 @@ Criterion: {CRITERION}.
 
 {verdict(runs)}
 
-{growth_sections(runs)}{proposal_sections(runs)}{es_section(runs)}## Snippets flagged for manual review
+{growth_sections(runs)}{proposal_sections(runs)}{es_section(runs)}{
+        many_seeds_section(runs, many)
+    }{replication_section(runs, many)}## Snippets flagged for manual review
 
 Snippets that contain {flagged}, in any case.
 
@@ -459,9 +581,10 @@ def plot_cost(runs, path):
     save(fig, path)
 
 
-def plot_proposals(runs, path):
+def plot_proposals(runs, path, many):
     """The test accuracy after each proposal, one panel per start: the mean of the LM and
-    of random search as lines, each seed of the LM faint, and backprop as a flat line."""
+    of each search as lines, each run of the LM faint, and backprop as a flat line. The
+    searches are the means of the many seeds, where there are any."""
     fig, axes = plt.subplots(1, len(STARTS), figsize=(10, 4.5), sharey=True)
     steps = range(1, PROPOSALS + 1)
     for ax, (start, keys) in zip(axes, STARTS.items()):
@@ -470,15 +593,17 @@ def plot_proposals(runs, path):
         ax.set_axisbelow(True)
         ax.spines[["top", "right"]].set_visible(False)
         for key in keys[:-1]:
-            if key not in runs:
-                continue
             color = COLORS[key.split("_")[0]]
-            for run in runs[key]:
-                seed = [p["test_accuracy"] for p in run["proposals"]]
-                ax.plot(steps, seed, color=color, alpha=0.25)
-            ax.plot(
-                steps, proposal_means(runs[key]), color=color, marker="o", linewidth=2
-            )
+            if key in many.get("fixed", {}):
+                means = np.mean(many["fixed"][key], axis=0)
+            elif key in runs:
+                means = proposal_means(runs[key])
+                for run in runs[key]:
+                    seed = [p["test_accuracy"] for p in run["proposals"]]
+                    ax.plot(steps, seed, color=color, alpha=0.25)
+            else:
+                continue
+            ax.plot(steps, means, color=color, marker="o", linewidth=2)
         if keys[-1] in runs:
             level = mean(r["test_accuracy"] for r in runs[keys[-1]])
             ax.axhline(level, color=COLORS["backprop"], linestyle="--", linewidth=2)
@@ -489,6 +614,7 @@ def plot_proposals(runs, path):
         "rlm": "LM",
         "random": "Random search",
         "es": "(1+1)-ES",
+        "add": STRATEGIES["add"],
         "backprop": "Backprop",
     }
     handles = [
@@ -557,16 +683,18 @@ def main(results=RESULTS):
     runs = load_runs(results)
     if not runs:
         raise SystemExit(f"No result file in {results}.")
+    many = results / "many_seeds.json"
+    many = json.loads(many.read_text()) if many.exists() else {}
     plot_accuracy(runs, results / "accuracy.png")
     plot_cost(runs, results / "cost.png")
     if any(key in runs for keys in STARTS.values() for key in keys[:-1]):
-        plot_proposals(runs, results / "proposals.png")
+        plot_proposals(runs, results / "proposals.png", many)
     networks = results / "networks" / f"{GROWING}.json"
     if networks.exists():
         run = json.loads((results / f"{GROWING}.json").read_text())
         plot_polygons(run, json.loads(networks.read_text()), results / "polygons.png")
     path = results / "summary.md"
-    path.write_text(summary(runs, (results / "trajectories").glob("*.json")))
+    path.write_text(summary(runs, (results / "trajectories").glob("*.json"), many))
     print(f"-> {path}")
 
 

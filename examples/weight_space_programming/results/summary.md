@@ -181,6 +181,47 @@ accuracy of each LM condition next to the (1+1)-ES with the same evaluations and
 | budget 25, 6 proposals | 0.894 | 0.833 | +0.061 |
 | 1 hidden unit, budget 25, 6 proposals | 0.897 | 0.591 | +0.306 |
 
+## Against hundreds of seeds
+
+`many_seeds.py` runs the baselines again on 300 seeds each, on the same data, and adds
+some stronger ones. A declared extra, added after every LM run above: the verdicts still
+compare with the 3 committed seeds. The last column is how often as many seeds of the
+baseline as there are LM runs, drawn at random, average at least as much as the LM.
+
+| Condition | LM | Baseline | Mean ± std | 10% to 90% of the seeds | Reach 0.95 | As good as the LM by luck |
+| --- | --- | --- | --- | --- | --- | --- |
+| budget 10 | 0.523 | Random search | 0.556 ± 0.050 | 0.500 to 0.624 | 0% | 89% |
+| budget 10 | 0.523 | Random search, N(0, 1) weights | 0.607 ± 0.066 | 0.528 to 0.692 | 0% | 99% |
+| budget 10 | 0.523 | (1+1)-ES | 0.596 ± 0.068 | 0.514 to 0.690 | 0% | 98% |
+| budget 10 | 0.523 | (1+1)-ES, first step 0.3 | 0.614 ± 0.072 | 0.522 to 0.717 | 0% | 99% |
+| budget 25 | 0.717 | Random search | 0.576 ± 0.052 | 0.512 to 0.642 | 0% | < 1% |
+| budget 25 | 0.717 | Random search, N(0, 1) weights | 0.646 ± 0.060 | 0.582 to 0.730 | 0% | 3% |
+| budget 25 | 0.717 | (1+1)-ES | 0.659 ± 0.078 | 0.560 to 0.766 | 0% | 11% |
+| budget 25 | 0.717 | (1+1)-ES, first step 0.3 | 0.675 ± 0.075 | 0.580 to 0.777 | 0% | 17% |
+| budget 50 | 0.805 | Random search | 0.586 ± 0.055 | 0.520 to 0.659 | 0% | < 1% |
+| budget 50 | 0.805 | Random search, N(0, 1) weights | 0.668 ± 0.059 | 0.595 to 0.750 | 0% | < 1% |
+| budget 50 | 0.805 | (1+1)-ES | 0.710 ± 0.088 | 0.608 to 0.826 | 0% | 4% |
+| budget 50 | 0.805 | (1+1)-ES, first step 0.3 | 0.733 ± 0.081 | 0.626 to 0.843 | 0% | 6% |
+| 1 hidden unit, budget 25 | 0.656 | Random search | 0.535 ± 0.045 | 0.499 to 0.617 | 0% | < 1% |
+| 1 hidden unit, budget 25 | 0.656 | (1+1)-ES | 0.593 ± 0.049 | 0.509 to 0.633 | 0% | < 1% |
+| 1 hidden unit, budget 25 | 0.656 | (1+1)-ES that adds units | 0.655 ± 0.072 | 0.570 to 0.744 | 0% | 49% |
+| 1 hidden unit, budget 25 | 0.656 | Adding random units | 0.646 ± 0.081 | 0.548 to 0.749 | 0% | 40% |
+| budget 25, 6 proposals | 0.894 | Random search | 0.725 ± 0.094 | 0.611 to 0.856 | 0% | < 1% |
+| budget 25, 6 proposals | 0.894 | (1+1)-ES | 0.791 ± 0.106 | 0.650 to 0.942 | 6% | 5% |
+| budget 25, 6 proposals | 0.894 | (1+1)-ES, first step 0.3 | 0.826 ± 0.091 | 0.705 to 0.944 | 7% | 10% |
+| budget 25, 6 proposals | 0.894 | (1+1)-ES that adds units | 0.846 ± 0.089 | 0.719 to 0.946 | 8% | 19% |
+| budget 25, 6 proposals | 0.894 | Adding random units | 0.855 ± 0.082 | 0.724 to 0.937 | 3% | 23% |
+| 1 hidden unit, budget 25, 6 proposals | 0.897 | Random search | 0.575 ± 0.058 | 0.500 to 0.634 | 0% | < 1% |
+| 1 hidden unit, budget 25, 6 proposals | 0.897 | (1+1)-ES | 0.624 ± 0.025 | 0.615 to 0.638 | 0% | < 1% |
+| 1 hidden unit, budget 25, 6 proposals | 0.897 | (1+1)-ES that adds units | 0.830 ± 0.085 | 0.717 to 0.935 | 3% | 9% |
+| 1 hidden unit, budget 25, 6 proposals | 0.897 | Adding random units | 0.852 ± 0.085 | 0.732 to 0.936 | 5% | 19% |
+
+## Replication of the growth, on new data
+
+Criterion: in 5 new LM runs from the 1-hidden-unit start, with 6 proposals of 25 and each on its own draw of the rings, at least 2 end at a test accuracy ≥ 0.95.
+
+**Not decidable**: it needs the seeds 3, 4, 5, 6, 7, and has 0.
+
 ## Snippets flagged for manual review
 
 Snippets that contain `grad`, `lstsq`, `optimize`, `fit(`, `epoch`, in any case.

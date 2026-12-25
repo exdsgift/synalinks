@@ -323,6 +323,25 @@ class RunRlmTest(testing.TestCase):
         for trajectory in trajectories:
             self.assertIn(SNIPPETS[0], json.dumps(trajectory))
 
+    async def test_a_run_on_new_data_draws_the_rings_with_its_seed(self):
+        results = Path(self.get_temp_dir())
+        responses = [Response(r) for r in scripted_agent(SNIPPETS)]
+        with (
+            mock.patch.dict(os.environ, KEY),
+            mock.patch("litellm.acompletion", side_effect=responses),
+            mock.patch.object(
+                run_rlm.task, "make_data", wraps=run_rlm.task.make_data
+            ) as make_data,
+        ):
+            await run_rlm.main(
+                25, 3, "openrouter/test", 1.0, 30.0, results, hidden=1, new_data=True
+            )
+
+        make_data.assert_called_once_with(3)
+        result = json.loads((results / "rlm_h1_new_b25_s3.json").read_text())
+        self.assertEqual((result["seed"], result["data_seed"]), (3, 3))
+        self.assertTrue((results / "trajectories" / "rlm_h1_new_b25_s3.json").exists())
+
     async def test_a_run_with_one_proposal_keeps_its_result_without_the_list(self):
         results = Path(self.get_temp_dir())
         responses = [Response(r) for r in scripted_agent(SNIPPETS)]

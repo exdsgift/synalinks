@@ -79,6 +79,7 @@ class TaskTest(testing.TestCase):
     def test_a_file_name_tag_marks_every_start_but_the_default(self):
         self.assertEqual(task.variant(task.HIDDEN), "")
         self.assertEqual(task.variant(1), "_h1")
+        self.assertEqual(task.variant(1, 6, new_data=True), "_h1_k6_new")
 
 
 class RunTest(testing.TestCase):

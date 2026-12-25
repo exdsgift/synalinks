@@ -552,6 +552,77 @@ What this set shows:
   and of backprop (0.617): one unit cannot separate the rings, whatever its weights.
   With 6 proposals the LM grew the network in every seed and reached 0.897.
 
+## Against hundreds of seeds, and searches that add units
+
+The sets above leave two gaps. Three seeds say little about a baseline that costs nothing.
+And from the 1-hidden-unit start, every baseline is stuck with one unit, so the lead of the
+LM there only shows that growing helps, not that a language model is needed to grow.
+
+[`many_seeds.py`](many_seeds.py) fills both, without a language model. It is a NumPy copy
+of the search loops, which first repeats the 36 committed results of random search and of
+the ES, and stops if one differs. It then runs 300 seeds per condition, and adds two searches that can
+grow the network:
+- **Adding random units.** Each child is the best network plus one ReLU unit, whose five
+  weights are drawn from N(0, 1). It is kept if its training reward is higher.
+- **(1+1)-ES that adds units.** Half of the children also get such a unit before the noise.
+
+It is a declared extra, written after every LM run above. The registered verdicts keep
+their 3 seeds. The last column is a one-sided p-value: how often as many seeds of the
+baseline as there are LM runs, drawn at random, average at least as much as the LM.
+
+| Condition | LM, 3 runs | Baseline, 300 seeds | Mean ± std | As good as the LM by luck |
+| --- | --- | --- | --- | --- |
+| Budget 25 | 0.717 | Random search | 0.576 ± 0.052 | < 1% |
+| | | (1+1)-ES | 0.659 ± 0.078 | 11% |
+| Budget 50 | 0.805 | Random search | 0.586 ± 0.055 | < 1% |
+| | | (1+1)-ES | 0.710 ± 0.088 | 4% |
+| 6 proposals of 25 | 0.894 | Random search | 0.725 ± 0.094 | < 1% |
+| | | (1+1)-ES | 0.791 ± 0.106 | 5% |
+| | | Adding random units | 0.855 ± 0.082 | 23% |
+| 1 hidden unit, budget 25 | 0.656 | (1+1)-ES | 0.593 ± 0.049 | < 1% |
+| | | Adding random units | 0.646 ± 0.081 | 40% |
+| 1 hidden unit, 6 proposals of 25 | 0.897 | (1+1)-ES | 0.624 ± 0.025 | < 1% |
+| | | (1+1)-ES that adds units | 0.830 ± 0.085 | 9% |
+| | | Adding random units | 0.852 ± 0.085 | 19% |
+
+Every condition and baseline is in [`results/summary.md`](results/summary.md). The columns
+have no correction for the number of comparisons.
+- **The lead over random search is real.** Luck gives it less than once in 100, on both
+  starts, from 25 evaluations on. With 10, the LM is behind every baseline.
+- **The lead over a search that climbs is not settled.** The ES does as well as the LM in
+  4% to 11% of the draws, and the ES with a larger first step in 6% to 17%.
+- **Growing does not need a language model.** From 1 hidden unit, adding random units
+  reaches 0.852 with the same evaluations. Three runs of the LM cannot tell 0.897 from it.
+- **What the LM does more often is finish.** Two of its three runs from 1 hidden unit pass
+  0.95, against 3% to 5% of the seeds of the searches that add units. That threshold was
+  chosen after seeing the runs, so the next section tests it on new ones.
+
+How far there is to go: the rings overlap, and no classifier can expect more than 0.977
+(a circle of radius 1.5, two standard deviations from each ring). One line, which is all
+that one ReLU unit draws, gets at most 0.63.
+
+## Replication of the growth, on new data
+
+This set repeats the run from 1 hidden unit with 6 proposals of 25, to test the last point
+above. The criterion, the runs and the analysis are fixed in the commit that adds this
+section, before any of its LM runs:
+- **Runs.** Five, with `openai/gpt-5.5` and seeds 3 to 7. Each draws its own rings
+  (`--new-data`, data seed = run seed), so a run no longer shares its 200 training rows
+  and its test rows with the others.
+- **Criterion.** At least 2 of the 5 end at a test accuracy of 0.95 or more. A triangle
+  gets at most 0.892, and a square 0.955.
+- **Comparison.** On 1,000 new draws of the rings, the ES that adds units passes 0.95 in
+  5.6% of the seeds, and adding random units in 4.3%. At 5.6%, a search would meet the
+  criterion by luck 2.8% of the time. An LM that solves two runs in three would meet it
+  95% of the time, and one that solves one run in three 54%.
+- **No selection.** Every run that writes a result counts, and none is repeated. A run that
+  crashes before it writes one is started again with the same seed, and said here.
+
+It is the same task with new points: it says nothing about other tasks. The runs should
+cost about $6.65.
+
+**Not run yet.** `report.py` gives the verdict when the five results are there.
+
 ## How the language model was used
 
 - **Final runs:** the optimizer calls `openai/gpt-5.5` through litellm, for every LM run
@@ -596,6 +667,12 @@ for s in 0 1 2; do uv run python run_random_search.py --strategy es --budget 25 
 for h in 8 1; do for s in 0 1 2; do uv run python run_random_search.py --strategy es --budget 25 --seed $s --hidden $h --proposals 6; done; done
 ```
 
+The baselines on hundreds of seeds take about 1 minute on 10 cores:
+
+```bash
+uv run python many_seeds.py
+```
+
 The LM runs need `OPENAI_API_KEY`. `run_rlm.py` reads the key variable of the model's
 provider: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `OPENROUTER_API_KEY`. Each run adds up
 the money spent so far, as the cost paragraph above describes, and refuses to start if
@@ -610,6 +687,7 @@ mkdir -p results/excluded && mv results/rlm_*.json results/trajectories results/
 for b in 0 10 25 50; do for s in 0 1 2; do uv run python run_rlm.py --budget $b --seed $s --model openai/gpt-5.5 --projected-cost 1.00; done; done
 for s in 0 1 2; do uv run python run_rlm.py --budget 25 --seed $s --hidden 1 --model openai/gpt-5.5 --projected-cost 1.00; done
 for h in 8 1; do for s in 0 1 2; do uv run python run_rlm.py --budget 25 --seed $s --hidden $h --proposals 6 --model openai/gpt-5.5 --projected-cost 1.50; done; done
+for s in 3 4 5 6 7; do uv run python run_rlm.py --budget 25 --seed $s --hidden 1 --proposals 6 --new-data --model openai/gpt-5.5 --projected-cost 1.70; done
 uv run python report.py
 ```
 
