@@ -6,7 +6,9 @@
 cost, the verdict on the success criterion and the code snippets of the trajectories
 flagged for manual review. `crossover.png` plots the accuracy against the number of
 labelled rows. A condition without a result file is left out; the verdict needs LM
-budget 25 and backprop at N = 16 and N = 64, and the `Decision`.
+budget 25 and backprop at N = 16 and N = 64, and the `Decision`. Two sections read
+`many_draws.json`, which `many_draws.py` writes: the methods without a language model on
+hundreds of draws of the labelled rows, and the networks written without any row.
 """
 
 import json
@@ -31,6 +33,11 @@ CONDITIONS = {
         f"backprop_scaled_n{n}": f"Backprop, scaled inputs, N = {n}"
         for n in (16, 64, 256, 369)
     },
+}
+METHODS = {  # of `many_draws.json`
+    "backprop": "Backprop",
+    "backprop_scaled": "Backprop, scaled inputs",
+    "logistic": "Logistic regression",
 }
 COLORS = {
     "rlm_b25": "#257de0",
@@ -155,9 +162,11 @@ def rates_table(runs):
                         f"{run['test_scores'][rate]['test_accuracy']:.3f}"
                         for rate in validation
                     ),
-                    f"tie between {', '.join(f'{float(r):g}' for r in tied)}"
-                    if len(tied) > 1
-                    else "no",
+                    (
+                        f"tie between {', '.join(f'{float(r):g}' for r in tied)}"
+                        if len(tied) > 1
+                        else "no"
+                    ),
                 ]
             )
     header = [
@@ -216,6 +225,60 @@ def verdict(runs):
     )
 
 
+def many_draws_section(runs, many):
+    """The methods without a language model on hundreds of draws, or nothing."""
+    rows = [
+        [
+            str(n),
+            f"{average(runs[f'rlm_b25_n{n}'], 'test_accuracy'):.3f}",
+            label,
+            f"{mean(many[key][:SEEDS]):.3f}",
+            mean_std(many[key]),
+        ]
+        for n in (16, 64, 256)
+        for method, label in METHODS.items()
+        if (key := f"{method}_n{n}") in many and f"rlm_b25_n{n}" in runs
+    ]
+    if not rows:
+        return ""
+    header = ["N", "LM, budget 25", "Method", "Same 3 draws", "300 draws, mean ± std"]
+    return f"""## Against hundreds of draws
+
+Test accuracy of the methods without a language model, each trained on the N / 2 training
+rows. A declared extra, added after every language model run. The LM ran on 3 draws of the
+labelled rows: compare it with the column of the same 3 draws, not with the mean of 300.
+
+{table(header, rows)}
+
+"""
+
+
+def no_row_section(many):
+    """The networks written without any row, beside rules without LM, or nothing."""
+    rows = [
+        [
+            f"Written by the LM, {name.rsplit('_', 1)[1]}",
+            f"{on_test:.3f}",
+            f"{on_all:.3f}",
+        ]
+        for name, (on_test, on_all) in many.get("written_without_rows", {}).items()
+    ] + [
+        [f"Equal weights, cut at {cut}", "n/a", f"{accuracy:.3f}"]
+        for cut, accuracy in many.get("equal_weights", {}).items()
+    ]
+    if not rows:
+        return ""
+    return f"""## Networks written without any row
+
+The networks of budget 0 on the 200 test rows and on all 569, none of which their agent
+saw, beside a rule without language model: the mean of the ten fields, each mapped to 0..1
+by its documented range, is malignant above a cut.
+
+{table(["Network or rule", "200 test rows", "All 569 rows"], rows)}
+
+"""
+
+
 def snippets(trajectory):
     """The code of each `run_python_code` call in the messages of a trajectory."""
     for message in trajectory:
@@ -245,7 +308,7 @@ def review_section(trajectories):
     return "\n\n".join(parts) or "No trajectory."
 
 
-def summary(runs, trajectories):
+def summary(runs, trajectories, many):
     flagged = ", ".join(f"`{word}`" for word in FLAGGED)
     rates = rates_table(runs)
     rates = (
@@ -274,7 +337,7 @@ Criterion: {CRITERION}.
 
 {verdict(runs)}
 
-## Snippets flagged for manual review
+{many_draws_section(runs, many)}{no_row_section(many)}## Snippets flagged for manual review
 
 Snippets that contain {flagged}, in any case.
 
@@ -344,8 +407,10 @@ def main(results=RESULTS):
     if not runs:
         raise SystemExit(f"No result file in {results}.")
     plot_crossover(runs, results / "crossover.png")
+    many = results / "many_draws.json"
+    many = json.loads(many.read_text()) if many.exists() else {}
     path = results / "summary.md"
-    path.write_text(summary(runs, (results / "trajectories").glob("*.json")))
+    path.write_text(summary(runs, (results / "trajectories").glob("*.json"), many))
     print(f"-> {path}")
 
 

@@ -8,9 +8,11 @@ same program, so that a prediction needs no language model call. It tests two cl
 - **Domain prior with few labels.** The agent knows what the fields mean before it sees
   any score. With few labelled rows it beats backpropagation, which knows nothing.
 
-The first claim holds within 4 points of accuracy. The second holds against backprop on the raw values, the baseline
-registered before the runs, and only at N = 16 against the stronger baseline added
-afterwards, [backprop on scaled inputs](#backprop-on-scaled-inputs).
+The first claim holds within 4 points of accuracy. The second holds against backprop on
+the raw values, the baseline registered before the runs. It is not shown against stronger
+baselines added afterwards: [backprop on scaled inputs](#backprop-on-scaled-inputs) and
+[logistic regression](#against-hundreds-of-draws) are level with the agent or ahead from
+N = 64, and at N = 16 the lead rests on three draws that are harder than most.
 
 The pieces are the ones of [`../weight_space_programming/`](../weight_space_programming/):
 the `NeuralNetwork` module and the `WeightSpaceProgrammer` optimizer. That experiment has no
@@ -19,7 +21,7 @@ dataset whose fields do.
 
 ## Setup
 
-Fixed before any run, except condition 6.
+Fixed before any run, except conditions 6 and 7.
 
 | What | Setting |
 | --- | --- |
@@ -44,6 +46,9 @@ The conditions:
 6. **Backprop on scaled inputs**, at N = 16, 64, 256 and 369. An extra, added after every
    language model run: conditions 4 and 5 with each feature mapped to 0..1 by its
    documented range.
+
+7. **Hundreds of draws** of the labelled rows for backprop and for logistic regression, at
+   N = 16, 64 and 256. An extra too, added after every language model run.
 
 Each condition reports its test accuracy and balanced accuracy, its cost per 1,000
 predictions, its wall time per prediction and its one-off training cost. The README shows
@@ -165,7 +170,7 @@ What the numbers say, and do not say:
   starting network on the 32 training rows (0.19, 0.53 and 0.34 for the three seeds). It
   wrote a good rule from the field descriptions, or from what it remembers of this public
   dataset (see the limits). Evaluating candidates on the 32 training rows did not improve
-  it.
+  it. Logistic regression needs those 32 labels to reach the same level, 0.920.
 - **The gap at N = 16 is one seed, and a tie-break.** The +0.085 comes from seed 2, where
   backprop reaches 0.660 and the agent 0.905, and where the three learning rates of
   backprop tie on validation (see [below](#backprops-learning-rate-rests-on-ties)). Seed 1
@@ -197,6 +202,44 @@ tie on validation between every rate: with the best rate on the test set, scaled
 would score 0.762 and the lead would be +0.045. The gaps at N = 64 and N = 256 are 1 or 2 of the 200
 test rows, well within the spread of the seeds: they say that the two are level, not that
 backprop is ahead.
+
+### Against hundreds of draws
+
+The three seeds draw three sets of labelled rows, and at N = 16 the draw matters more than
+the method. [`many_draws.py`](many_draws.py) runs the methods without a language model on
+300 draws, seeds 0 to 2 included, and adds logistic regression on standardized fields, the
+usual first choice for a table this small. All train on the N/2 training rows and are
+scored on the same 200 test rows. Logistic regression leaves the validation rows unused.
+
+| N | LM, budget 25 | Method | Same 3 draws | 300 draws, mean ± std |
+| --- | --- | --- | --- | --- |
+| 16 | 0.807 | Backprop, raw | 0.722 | 0.801 ± 0.092 |
+| | | Backprop, scaled | 0.730 | 0.839 ± 0.093 |
+| | | Logistic regression | 0.778 | 0.858 ± 0.081 |
+| 64 | 0.905 | Backprop, raw | 0.888 | 0.876 ± 0.050 |
+| | | Backprop, scaled | 0.915 | 0.917 ± 0.029 |
+| | | Logistic regression | 0.920 | 0.920 ± 0.022 |
+| 256 | 0.933 | Backprop, raw | 0.912 | 0.900 ± 0.041 |
+| | | Backprop, scaled | 0.940 | 0.941 ± 0.014 |
+| | | Logistic regression | 0.935 | 0.938 ± 0.011 |
+
+The LM ran on 3 draws only, so compare it with the column of the same 3 draws. The mean of
+300 says how unusual those draws are.
+- **At N = 16 the three draws are hard ones.** Every method scores 0.08 to 0.11 more on
+  average over 300. On the same draws the agent leads logistic regression by 0.029, with
+  seeds at 0.625, 0.890 and 0.905 against 0.625, 0.905 and 0.805. Three draws do not show
+  a domain prior at work.
+- **From N = 64 logistic regression does as well**, 0.920 against 0.905 on the same draws,
+  and it costs nothing.
+- **What no baseline here matches is the network written without a label.** The three
+  networks of budget 0 score 0.912, 0.917 and 0.930 on all 569 rows, none of which their
+  agent saw. A rule with the same inputs and no language model, equal weights on the ten
+  scaled fields, scores 0.684 with its cut at the middle of the ranges, and 0.842 with the
+  cut at the median of the rows, which it would have to see. How much of this lead is
+  recall of a public dataset is open (see the limits).
+
+The copy of backprop is in NumPy and in double precision. It gives the 18 committed runs
+within one test row.
 
 ### Backprop's learning rate rests on ties
 
@@ -347,8 +390,9 @@ training of a network: the agent writes weights from rules and evaluates them.
   two of the three budget 0 runs, and two of the three runs at N = 256. The model remembers
   this public dataset and its statistics. The runs of the criterion at N = 16 and N = 64
   show no such trace, but the experiment cannot tell reading the field descriptions from
-  remembering the dataset. A dataset the model cannot have seen, or fields with their
-  names and descriptions hidden, would.
+  remembering the dataset. A dataset the model cannot have seen would. The recall is
+  known elsewhere: GPT-3.5 completes the header of this dataset without an error
+  ([AutoElicit](https://arxiv.org/abs/2411.17284), appendix A.8).
 - **Backprop's rate is a tie-break at N ≤ 64.** See
   [above](#backprops-learning-rate-rests-on-ties): the gap at N = 64 is +0.018 with the
   rule and +0.005 against the best rate.
@@ -361,8 +405,9 @@ training of a network: the agent writes weights from rules and evaluates them.
 - **The registered backprop is a weak baseline.** It trains on the raw values, at the
   learning rates 1e-3, 3e-3 and 1e-2 of the rings experiment, and from N = 256 its best
   rate is 1e-2, the top of that grid. [Scaling the inputs](#backprop-on-scaled-inputs)
-  removes the agent's lead from N = 64. A wider grid, regularization or early stopping
-  were not tried.
+  removes the agent's lead from N = 64, and so does
+  [logistic regression](#against-hundreds-of-draws). A wider grid, regularization or early
+  stopping were not tried for backprop.
 - **The labelled rows are a plain random draw.** Not stratified: at N = 16 each half holds
   8 rows, and a class can be absent from one. It happened once (seed 0).
 - **Budget 0 runs at N = 64 only**, so that it compares with budget 25 at the same N.
@@ -407,6 +452,12 @@ rm results/backprop_n*_s*.json
 for n in 16 64 256 369; do for s in 0 1 2; do uv run python run_backprop.py --n $n --seed $s; done; done
 rm results/backprop_scaled_n*_s*.json
 for n in 16 64 256 369; do for s in 0 1 2; do uv run python run_backprop.py --n $n --seed $s --scaled; done; done
+```
+
+The 300 draws take about 80 seconds on 10 cores, and need no key either:
+
+```bash
+uv run python many_draws.py
 ```
 
 The language model runs read the key variable of the model's provider: `OPENAI_API_KEY`,

@@ -10,6 +10,7 @@ import asyncio
 import csv
 import functools
 import os
+import re
 import time
 from pathlib import Path
 from typing import Literal
@@ -80,6 +81,16 @@ class Features(synalinks.DataModel):
     )
 
 
+# The (minimum, maximum) that the description of each feature documents, in order.
+RANGES = np.array(
+    [
+        re.search(r"range ([\d.]+) to ([\d.]+)\.$", node["description"]).groups()
+        for node in Features.get_schema()["properties"].values()
+    ],
+    dtype="float32",
+)
+
+
 class Diagnosis(synalinks.DataModel):
     label: Literal["malignant", "benign"]
 
@@ -126,6 +137,11 @@ def _data(indices):
     )
     y = np.array([Diagnosis(label=rows[i]["label"]) for i in indices], dtype="object")
     return x, y
+
+
+def all_data():
+    """The (x, y) of the 569 rows, test rows included."""
+    return _data(range(len(_rows())))
 
 
 def test_data():

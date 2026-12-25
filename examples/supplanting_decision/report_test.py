@@ -69,6 +69,35 @@ class ReportTest(testing.TestCase):
         self.assertIn("Budget 25 minus backprop at N = 64: +0.050", text)
         self.assertIn("Budget 25 at N = 64 minus the `Decision`: -0.020", text)
 
+    def test_the_many_draws_stand_beside_the_same_three_draws(self):
+        results = self._results(**CRITERION_RUNS)
+        draws = {"logistic_n16": [0.6, 0.7, 0.8] + [0.9] * 297}
+        (results / "many_draws.json").write_text(json.dumps(draws))
+
+        text = self._report(results)
+
+        # The LM has three draws: its mean stands beside the same three of the method,
+        # and the mean of the 300 beside them.
+        self.assertIn(
+            "| 16 | 0.800 | Logistic regression | 0.700 | 0.898 ± 0.022 |", text
+        )
+        self.assertIn("Budget 25 minus backprop at N = 16: +0.100", text)
+
+    def test_the_networks_written_without_rows_are_scored_on_all_of_them(self):
+        results = self._results(**CRITERION_RUNS)
+        draws = {
+            "written_without_rows": {"rlm_b0_n64_s0": [0.92, 0.912]},
+            "equal_weights": {"the middle of the ranges": 0.684},
+        }
+        (results / "many_draws.json").write_text(json.dumps(draws))
+
+        text = self._report(results)
+
+        self.assertIn("| Written by the LM, s0 | 0.920 | 0.912 |", text)
+        self.assertIn(
+            "| Equal weights, cut at the middle of the ranges | n/a | 0.684 |", text
+        )
+
     def test_the_verdict_is_not_met_unless_all_three_gaps_hold(self):
         cases = {
             "behind backprop at N = 16": dict(backprop_n16=[0.81] * 3),

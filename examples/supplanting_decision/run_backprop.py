@@ -15,7 +15,6 @@ after the language model runs: the criterion compares the raw inputs.
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -31,14 +30,6 @@ import guards
 
 LEARNING_RATES = (1e-3, 3e-3, 1e-2)
 EPOCHS = 500
-# The (minimum, maximum) that the description of each feature documents, in order.
-RANGES = np.array(
-    [
-        re.search(r"range ([\d.]+) to ([\d.]+)\.$", node["description"]).groups()
-        for node in task.Features.get_schema()["properties"].values()
-    ],
-    dtype="float32",
-)
 RESULTS = Path(__file__).parent / "results"
 
 
@@ -69,7 +60,7 @@ def arrays(split, scaled=False):
     x, y = split
     features = np.array([list(row.get_json().values()) for row in x], dtype="float32")
     if scaled:
-        low, high = RANGES.T
+        low, high = task.RANGES.T
         features = (features - low) / (high - low)
     return features, np.array([task.LABELS.index(row.label) for row in y], dtype="int32")
 

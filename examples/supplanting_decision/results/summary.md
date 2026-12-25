@@ -83,6 +83,38 @@ Criterion: mean test accuracy of budget 25 ≥ backprop at N = 16 and at N = 64,
 - Budget 25 minus backprop on scaled inputs at N = 16: +0.077 (not in the criterion)
 - Budget 25 minus backprop on scaled inputs at N = 64: -0.010 (not in the criterion)
 
+## Against hundreds of draws
+
+Test accuracy of the methods without a language model, each trained on the N / 2 training
+rows. A declared extra, added after every language model run. The LM ran on 3 draws of the
+labelled rows: compare it with the column of the same 3 draws, not with the mean of 300.
+
+| N | LM, budget 25 | Method | Same 3 draws | 300 draws, mean ± std |
+| --- | --- | --- | --- | --- |
+| 16 | 0.807 | Backprop | 0.722 | 0.801 ± 0.092 |
+| 16 | 0.807 | Backprop, scaled inputs | 0.730 | 0.839 ± 0.093 |
+| 16 | 0.807 | Logistic regression | 0.778 | 0.858 ± 0.081 |
+| 64 | 0.905 | Backprop | 0.888 | 0.876 ± 0.050 |
+| 64 | 0.905 | Backprop, scaled inputs | 0.915 | 0.917 ± 0.029 |
+| 64 | 0.905 | Logistic regression | 0.920 | 0.920 ± 0.022 |
+| 256 | 0.933 | Backprop | 0.912 | 0.900 ± 0.041 |
+| 256 | 0.933 | Backprop, scaled inputs | 0.940 | 0.941 ± 0.014 |
+| 256 | 0.933 | Logistic regression | 0.935 | 0.938 ± 0.011 |
+
+## Networks written without any row
+
+The networks of budget 0 on the 200 test rows and on all 569, none of which their agent
+saw, beside a rule without language model: the mean of the ten fields, each mapped to 0..1
+by its documented range, is malignant above a cut.
+
+| Network or rule | 200 test rows | All 569 rows |
+| --- | --- | --- |
+| Written by the LM, s0 | 0.920 | 0.912 |
+| Written by the LM, s1 | 0.920 | 0.917 |
+| Written by the LM, s2 | 0.925 | 0.930 |
+| Equal weights, cut at the middle of the ranges | n/a | 0.684 |
+| Equal weights, cut at the median of the rows | n/a | 0.842 |
+
 ## Snippets flagged for manual review
 
 Snippets that contain `grad`, `lstsq`, `optimize`, `fit(`, `epoch`, `sklearn`, `datasets`, `csv`, in any case.
