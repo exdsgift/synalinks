@@ -619,7 +619,7 @@ that one ReLU unit draws, gets at most 0.63.
 
 This set repeats the run from 1 hidden unit with 6 proposals of 25, to test the last point
 above. The criterion, the runs and the analysis were fixed in commit
-[`478040fb`](https://github.com/exdsgift/synalinks/commit/478040fb), before any of its LM
+[`296a9034`](https://github.com/exdsgift/synalinks/commit/296a9034), before any of its LM
 runs:
 - **Runs.** Five, with `openai/gpt-5.5` and seeds 3 to 7. Each draws its own rings
   (`--new-data`, data seed = run seed), so a run no longer shares its 200 training rows
