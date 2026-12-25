@@ -631,11 +631,13 @@ runs:
   criterion by luck 2.8% of the time. A stronger search could do better. An LM that solves
   two runs in three would meet it 95% of the time, and one that solves one run in three
   54%.
-- **No selection.** Every run counts, and none is repeated, except where the provider
-  fails. A run stopped by hand counts as not solved. A run that crashes before it writes a
-  result is started again with the same seed, and its error is quoted here. So is a run
-  with a language model call given up after every attempt (`failed_calls` above 0), whose
-  files go to `results/excluded/`, where their cost still counts.
+- **No selection.** Every run counts, and none is repeated, except after a crash or a
+  failed language model call. A run that crashes before it writes a result is started
+  again with the same seed. So is a run with a call given up for good (`failed_calls`
+  above 0), whether the provider or the model caused it. Its files go to
+  `results/excluded/`, where their cost still counts. A run stopped by hand is not a crash:
+  it gets a result file written by hand, with a test accuracy of 0. The output of every
+  run, restarted ones included, is kept in `results/replication_s<seed>.txt`.
 
 It is the same task with new points: it says nothing about other tasks. The runs should
 cost about $6.65. Each also saves its networks in `results/networks/`.
@@ -706,7 +708,7 @@ mkdir -p results/excluded && mv results/rlm_*.json results/trajectories results/
 for b in 0 10 25 50; do for s in 0 1 2; do uv run python run_rlm.py --budget $b --seed $s --model openai/gpt-5.5 --projected-cost 1.00; done; done
 for s in 0 1 2; do uv run python run_rlm.py --budget 25 --seed $s --hidden 1 --model openai/gpt-5.5 --projected-cost 1.00; done
 for h in 8 1; do for s in 0 1 2; do uv run python run_rlm.py --budget 25 --seed $s --hidden $h --proposals 6 --model openai/gpt-5.5 --projected-cost 1.50; done; done
-for s in 3 4 5 6 7; do uv run python run_rlm.py --budget 25 --seed $s --hidden 1 --proposals 6 --new-data --model openai/gpt-5.5 --projected-cost 1.70; done
+for s in 3 4 5 6 7; do uv run python run_rlm.py --budget 25 --seed $s --hidden 1 --proposals 6 --new-data --model openai/gpt-5.5 --projected-cost 1.70 2>&1 | tee -a results/replication_s$s.txt; done
 uv run python report.py
 ```
 

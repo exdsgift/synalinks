@@ -15,8 +15,8 @@ start is too small for the task: only the LM and the dark grey search can add un
 seeds for the LM, and over 300 for the baselines that cost nothing.
 - **The evaluations help.** On the rings, whose fields mean nothing, 25 evaluations take
   the agent from chance level, 0.504, to 0.717, and 6 rounds of them to 0.894. Random
-  search with the same evaluations reaches 0.576 and 0.724, and does as well as the LM by
-  luck less than once in 100.
+  search with the same evaluations reaches 0.576 and 0.724: three of its seeds, drawn at
+  random, average as much as the LM less than 1% of the time.
 - **It grows a network that is too small.** From 1 hidden unit it added units in 3 of 3
   seeds and reached 0.897, where the searches that keep the architecture stay near 0.6.
 - **The network can be read.** The four best runs draw a polygon around the inner ring,
@@ -47,6 +47,8 @@ seeds for the LM, and over 300 for the baselines that cost nothing.
   medical dataset, the agent scores 0.807 with 16 labels, 0.905 with 64 and 0.933 with 256,
   and logistic regression 0.778, 0.920 and 0.935. Over 300 draws of 16 rows, logistic
   regression averages 0.858.
+- **The medical result may be partly recall.** The dataset is public, and 4 of the 12 LM
+  runs on it name it or write down its class means.
 
 The case for this method is narrow: a network that has to be readable, or fields whose
 meaning is known and no labels to train on.
@@ -161,9 +163,9 @@ above:
 - **Simple baselines are strong.** With 1,401 evaluations of a 25-parameter network, 7, 2
   and 9 of 11 numerical methods end ahead of the LM on the three targets, though the LM
   leads most of them early ([2612.22787](https://arxiv.org/abs/2612.22787)). On X-rays, the
-  networks the LM writes beat the best of 100 matched random searches, but a fixed bank of
-  filters, with a rule that selects among them, scores 0.893 against their 0.847 and 0.859
-  ([2612.08165](https://arxiv.org/abs/2612.08165)).
+  networks of the LM's best setup beat 100 matched random searches, but a fixed bank of
+  filters, with a rule chosen on labelled images, scores 0.893 AUROC against their 0.847
+  and 0.859 ([2612.08165](https://arxiv.org/abs/2612.08165)).
 - **The LM itself stays ahead of the network it writes**: +0.043 AUC, on 9 of 9 tables of
   data recorded after its training cutoff. The same paper finds +0.046 from the meaning of the fields
   ([2612.26234](https://arxiv.org/abs/2612.26234)).

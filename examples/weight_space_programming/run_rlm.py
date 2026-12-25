@@ -128,7 +128,8 @@ async def main(
     for leftover in (path, *copies):
         if leftover.exists():
             raise SystemExit(
-                f"{leftover} exists: move it into {results / 'excluded'}, "
+                f"{leftover} exists: move it to "
+                f"{results / 'excluded' / leftover.relative_to(results)}, "
                 "where the cap still counts it."
             )
     optimizer = make_optimizer(model, budget)

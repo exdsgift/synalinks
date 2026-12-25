@@ -199,7 +199,9 @@ class RunRlmTest(testing.TestCase):
                 (results / folder).mkdir()
                 (results / folder / "rlm_b25_s0.json").write_text("[]")
 
-                await self._refused(f"{folder}/rlm_b25_s0.json exists", KEY, results)
+                # Its own folder there too: the three files of a run share one name.
+                pattern = f"{folder}/rlm_b25_s0.json exists.*excluded/{folder}/rlm_b25"
+                await self._refused(pattern, KEY, results)
 
     async def test_a_run_records_the_calls_that_failed_for_good(self):
         # The provider breaks after the first proposal: the run still ends and writes.
