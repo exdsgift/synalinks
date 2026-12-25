@@ -31,6 +31,15 @@ class ManyDrawsTest(testing.TestCase):
 
         np.testing.assert_array_equal(predict(np.array([[-9.0], [9.0]])), 1)
 
+    def test_logistic_regression_trains_on_the_training_rows_of_the_seed(self):
+        train, _ = many_draws.task.labelled_data(1, 16)
+        x, y = many_draws.arrays(many_draws.task.test_data())
+        predict = many_draws.logistic_regression(*many_draws.arrays(train))
+
+        self.assertAlmostEqual(
+            many_draws.job(("logistic", 1, 16)), np.mean(predict(x) == y), places=6
+        )
+
     def test_the_written_networks_score_as_recorded_on_the_test_rows(self):
         for seed in range(3):
             with self.subTest(seed=seed):

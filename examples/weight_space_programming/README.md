@@ -284,8 +284,8 @@ hand-written hypotheses and their evaluation.
   larger networks.
 - **A simple evolution strategy comes close on this start.** Random search perturbs the
   starting weights and barely moves in 25 or 50 tries. A (1+1)-ES that climbs reaches
-  0.687 with 25 evaluations, 0.03 below the LM, within the spread of 3 seeds, and is
-  ahead at 10 (see [Against an evolution strategy](#against-an-evolution-strategy)).
+  0.687 with 25 evaluations over 3 seeds, and 0.659 over 300, against 0.717 for the LM,
+  and is ahead at 10 (see [Against an evolution strategy](#against-an-evolution-strategy)).
 - **Three seeds are few**, for the baselines too: over 300 seeds random search averages
   0.576 at budget 25, not 0.537. The first full set gave 0.661 ± 0.100 at budget 25
   ([`d13e58c2`](https://github.com/exdsgift/synalinks/commit/d13e58c2)), this one 0.717 ± 0.043. At budget 50 the seeds range from 0.718 to 0.955.
@@ -503,7 +503,7 @@ from the recorded messages (see [Rerun](#rerun)).*
 What these results do not show:
 - **The budget is six times larger.** A run spends 150 evaluations, against 25 for the
   single-proposal runs. Random search with the same 6 × 25 is the baseline that matches
-  it, and it reaches 0.737 and 0.583.
+  it, and it reaches 0.737 and 0.583 over 3 seeds (0.724 and 0.574 over 300).
 - **The random search of criterion B cannot add a unit**, and neither can backprop. A
   search that can reaches 0.852 (see
   [below](#against-hundreds-of-seeds-and-searches-that-add-units)). In the figure, the
@@ -550,7 +550,8 @@ The per-seed results are in [`results/summary.md`](results/summary.md), and the 
 are in both plots.
 
 What this set shows:
-- **On the default start, the ES comes close.** With 25 evaluations it reaches 0.687,
+- **On the default start, the ES comes close.** These are 3 seeds; the next section has
+  300. With 25 evaluations it reaches 0.687,
   0.03 below the LM, a gap smaller than the spread of either over 3 seeds. With 10 it is
   ahead, 0.632 against 0.523. The LM leads by 0.06 at 50 and with 6 proposals, where the
   spreads are 0.10 to 0.16. At 25 and 50 evaluations, more than half of the lead over
@@ -558,8 +559,8 @@ What this set shows:
 - **Black-box search can solve the rings.** With 6 proposals of 25, ES seed 1 reaches
   0.964, near the LM's best seeds at 0.983 and 0.976.
 - **Where the network has to grow, a search that cannot grow it is stuck.** From the
-  1-hidden-unit start, the ES stays at 0.575 with one proposal and 0.591 with six, the level of random search
-  and of backprop (0.617): one unit cannot separate the rings, whatever its weights.
+  1-hidden-unit start, the ES stays at 0.575 with one proposal and 0.591 with six, the
+  level of random search and of backprop (0.617): one unit cannot separate the rings, whatever its weights.
   With 6 proposals the LM grew the network in every seed and reached 0.897. The next
   section gives the search the same freedom.
 
@@ -571,8 +572,8 @@ LM there only shows that growing helps, not that a language model is needed to g
 
 [`many_seeds.py`](many_seeds.py) fills both, without a language model. It is a NumPy copy
 of the search loops, which first repeats the 36 committed results of random search and of
-the ES, and stops if one differs. It then runs 300 seeds per condition, and adds two searches that can
-grow the network:
+the ES, proposal by proposal, and stops if one differs. It then runs 300 seeds per
+condition, and adds two searches that can grow the network:
 - **Adding random units.** Each child is the best network plus one ReLU unit, whose five
   weights are drawn from N(0, 1). It is kept if its training reward is higher.
 - **(1+1)-ES that adds units.** Half of the children also get such a unit before the noise.
@@ -587,21 +588,23 @@ baseline as there are LM runs, drawn at random, average at least as much as the 
 | | | (1+1)-ES | 0.659 ± 0.078 | 11% |
 | Budget 50 | 0.805 | Random search | 0.586 ± 0.055 | < 1% |
 | | | (1+1)-ES | 0.710 ± 0.088 | 4% |
-| 6 proposals of 25 | 0.894 | Random search | 0.725 ± 0.094 | < 1% |
-| | | (1+1)-ES | 0.791 ± 0.106 | 5% |
-| | | Adding random units | 0.855 ± 0.082 | 23% |
+| 6 proposals of 25 | 0.894 | Random search | 0.724 ± 0.094 | < 1% |
+| | | (1+1)-ES | 0.790 ± 0.107 | 4% |
+| | | Adding random units | 0.854 ± 0.083 | 22% |
 | 1 hidden unit, budget 25 | 0.656 | (1+1)-ES | 0.593 ± 0.049 | < 1% |
 | | | Adding random units | 0.646 ± 0.081 | 40% |
 | 1 hidden unit, 6 proposals of 25 | 0.897 | (1+1)-ES | 0.624 ± 0.025 | < 1% |
 | | | (1+1)-ES that adds units | 0.830 ± 0.085 | 9% |
 | | | Adding random units | 0.852 ± 0.085 | 19% |
 
-Every condition and baseline is in [`results/summary.md`](results/summary.md). The columns
-have no correction for the number of comparisons.
-- **The lead over random search is real.** Luck gives it less than once in 100, on both
-  starts, from 25 evaluations on. With 10, the LM is behind every baseline.
-- **The lead over a search that climbs is not settled.** The ES does as well as the LM in
-  4% to 11% of the draws, and the ES with a larger first step in 6% to 17%.
+Every condition and baseline is in [`results/summary.md`](results/summary.md).
+The p-values have no correction for the number of comparisons.
+- **The lead over the registered random search is real.** Luck gives it less than once in
+  100, on both starts, from 25 evaluations on. A random search over fresh N(0, 1) weights,
+  not around the start, gets 3% with 25. With 10, the LM is behind every baseline.
+- **The lead over a search that climbs is not settled.** From 8 hidden units and with 25
+  evaluations or more, the ES does as well as the LM in 4% to 11% of the draws, and the ES
+  with a larger first step in 6% to 17%.
 - **Growing does not need a language model.** From 1 hidden unit, adding random units
   reaches 0.852 with the same evaluations. Three runs of the LM cannot tell 0.897 from it.
 - **What the LM does more often is finish.** Two of its three runs from 1 hidden unit pass
@@ -620,17 +623,21 @@ section, before any of its LM runs:
 - **Runs.** Five, with `openai/gpt-5.5` and seeds 3 to 7. Each draws its own rings
   (`--new-data`, data seed = run seed), so a run no longer shares its 200 training rows
   and its test rows with the others.
-- **Criterion.** At least 2 of the 5 end at a test accuracy of 0.95 or more. A triangle
-  gets at most 0.892, and a square 0.955.
+- **Criterion.** At least 2 of the 5 end at a test accuracy of 0.95 or more. The best
+  regular triangle around the center gets 0.892, and the best square 0.955.
 - **Comparison.** On 1,000 new draws of the rings, the ES that adds units passes 0.95 in
-  5.6% of the seeds, and adding random units in 4.3%. At 5.6%, a search would meet the
-  criterion by luck 2.8% of the time. An LM that solves two runs in three would meet it
-  95% of the time, and one that solves one run in three 54%.
-- **No selection.** Every run that writes a result counts, and none is repeated. A run that
-  crashes before it writes one is started again with the same seed, and said here.
+  5.6% of the seeds, and adding random units in 4.2%. At 5.6%, a search would meet the
+  criterion by luck 2.8% of the time. A stronger search could do better. An LM that solves
+  two runs in three would meet it 95% of the time, and one that solves one run in three
+  54%.
+- **No selection.** Every run counts, and none is repeated, except where the provider
+  fails. A run stopped by hand counts as not solved. A run that crashes before it writes a
+  result is started again with the same seed, and its error is quoted here. So is a run
+  with a language model call given up after every attempt (`failed_calls` above 0), whose
+  files go to `results/excluded/`, where their cost still counts.
 
 It is the same task with new points: it says nothing about other tasks. The runs should
-cost about $6.65.
+cost about $6.65. Each also saves its networks in `results/networks/`.
 
 **Not run yet.** `report.py` gives the verdict when the five results are there.
 

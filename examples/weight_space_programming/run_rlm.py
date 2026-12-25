@@ -9,8 +9,9 @@ provider, and refuses to start when the money spent so far plus `--projected-cos
 would exceed `--cap-usd`, the 32.40 dollars of the hackathon. What counts as spent is
 the cost that the result files of this folder and of the supplanting demo's record,
 plus the 1.90 dollars outside both. The result goes to
-`results/rlm_b<budget>_s<seed>.json` and the agent's messages to
-`results/trajectories/rlm_b<budget>_s<seed>.json`, and a run refuses to overwrite either.
+`results/rlm_b<budget>_s<seed>.json`, and the agent's messages and the network kept after
+each proposal to the same name in `results/trajectories/` and `results/networks/`. A run
+refuses to overwrite any of them.
 A start with `--hidden` other than the default 8 units writes
 `rlm_h<units>_b<budget>_s<seed>.json` instead.
 
@@ -123,7 +124,8 @@ async def main(
     check_cap(results, projected_cost, cap_usd)
     # Overwriting a result would drop its cost from the cap, and a trajectory is the only
     # record of what the agent did.
-    for leftover in (path, results / "trajectories" / path.name):
+    copies = [results / folder / path.name for folder in ("trajectories", "networks")]
+    for leftover in (path, *copies):
         if leftover.exists():
             raise SystemExit(
                 f"{leftover} exists: move it into {results / 'excluded'}, "
@@ -132,8 +134,9 @@ async def main(
     optimizer = make_optimizer(model, budget)
     started = time.perf_counter()
     data = {"data_seed": seed} if new_data else {}
+    recorder = task.Proposals(optimizer)
     accuracy, size, records, trajectories = await task.run(
-        optimizer, seed, hidden, proposals, **data
+        optimizer, seed, hidden, proposals, recorder, **data
     )
     language_model = optimizer.language_model
     # `LanguageModel` swallows a failed call, so a bad key would still train and write.
@@ -152,6 +155,8 @@ async def main(
         "completion_tokens": language_model.cumulated_completion_tokens,
         "total_tokens": language_model.cumulated_tokens,
         "cost": language_model.cumulated_cost,  # US dollars
+        # Calls given up after every attempt: the run went on without their answer.
+        "failed_calls": language_model.cumulated_failed_calls,
         "model": model,
     }
     if proposals > 1:
@@ -159,6 +164,7 @@ async def main(
     # A proposal whose agent call raised has no messages: the file still holds lists.
     trajectory = trajectories if proposals > 1 else trajectories[0]
     write_json(results / "trajectories" / path.name, trajectory)
+    write_json(results / "networks" / path.name, recorder.networks)
     write_json(path, result)
     print(f"test accuracy {accuracy:.3f}, cost ${result['cost']:.4f} -> {path}")
 

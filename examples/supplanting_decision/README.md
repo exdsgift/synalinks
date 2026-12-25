@@ -12,7 +12,7 @@ The first claim holds within 4 points of accuracy. The second holds against back
 the raw values, the baseline registered before the runs. It is not shown against stronger
 baselines added afterwards: [backprop on scaled inputs](#backprop-on-scaled-inputs) and
 [logistic regression](#against-hundreds-of-draws) are level with the agent or ahead from
-N = 64, and at N = 16 the lead rests on three draws that are harder than most.
+N = 64, and at N = 16 the lead rests on three draws that are hard on average.
 
 The pieces are the ones of [`../weight_space_programming/`](../weight_space_programming/):
 the `NeuralNetwork` module and the `WeightSpaceProgrammer` optimizer. That experiment has no
@@ -225,13 +225,15 @@ scored on the same 200 test rows. Logistic regression leaves the validation rows
 
 The LM ran on 3 draws only, so compare it with the column of the same 3 draws. The mean of
 300 says how unusual those draws are.
-- **At N = 16 the three draws are hard ones.** Every method scores 0.08 to 0.11 more on
-  average over 300. On the same draws the agent leads logistic regression by 0.029, with
+- **At N = 16 the three draws are hard on average.** Seed 1 is an ordinary draw, but seeds
+  0 and 2 are among the hardest fifth, and every baseline scores 0.08 to 0.11 more over the
+  300. On the same draws the agent leads logistic regression by 0.029, with
   seeds at 0.625, 0.890 and 0.905 against 0.625, 0.905 and 0.805. Three draws do not show
   a domain prior at work.
 - **From N = 64 logistic regression does as well**, 0.920 against 0.905 on the same draws,
   and it costs nothing.
-- **What no baseline here matches is the network written without a label.** The three
+- **Without labels, no baseline without a language model comes close to the network the
+  agent writes.** The three
   networks of budget 0 score 0.912, 0.917 and 0.930 on all 569 rows, none of which their
   agent saw. A rule with the same inputs and no language model, equal weights on the ten
   scaled fields, scores 0.684 with its cut at the middle of the ranges, and 0.842 with the

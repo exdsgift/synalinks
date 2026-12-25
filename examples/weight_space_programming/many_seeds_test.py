@@ -20,6 +20,34 @@ class ManySeedsTest(testing.TestCase):
         with self.assertRaisesRegex(SystemExit, "random_b10_s0"):
             many_seeds.check(results)
 
+    def test_a_kept_network_is_measured_twice_per_proposal(self):
+        # As the parent of a proposal and at the end of its epoch: at proposal 4 it rests
+        # on 1,400 rows, and a child on its own 200 must gain 3 of them, not 2.
+        kept = None
+        for _ in range(3):
+            kept = many_seeds.keep(kept, ("kept", 0.8), 200)
+
+        self.assertEqual(kept[2], 1200)
+        self.assertEqual(many_seeds.keep(kept, ("child", 0.81), 200)[0], "kept")
+        self.assertEqual(many_seeds.keep(kept, ("child", 0.815), 200)[0], "child")
+
+    def test_the_seeds_on_new_data_each_draw_their_own_rings(self):
+        results = many_seeds.Path(self.get_temp_dir())
+
+        many_seeds.main(1, 2, results)
+
+        written = json.loads((results / "many_seeds.json").read_text())
+        for key, strategy in (("grow_h1_k6_b25", "grow"), ("add_h1_k6_b25", "add")):
+            with self.subTest(key):
+                expected = [
+                    many_seeds.run(strategy, 25, s, 1, 6, many_seeds.NEW_DATA + s)
+                    for s in range(2)
+                ]
+                self.assertEqual(written["new_data"][key], expected)
+                self.assertEqual(
+                    written["fixed"][key], [many_seeds.run(strategy, 25, 0, 1, 6)]
+                )
+
     def test_a_new_unit_leaves_the_others_as_they_are(self):
         start = many_seeds.start(0, 1)
 

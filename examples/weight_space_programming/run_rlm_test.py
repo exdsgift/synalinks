@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from unittest import mock
 
+import litellm
 import run_rlm
 
 from synalinks.src import testing
@@ -191,12 +192,30 @@ class RunRlmTest(testing.TestCase):
 
         await self._refused("rlm_k6_b25_s0.json exists", KEY, results, proposals=6)
 
-    async def test_a_leftover_trajectory_is_never_overwritten(self):
-        results = self._results()
-        (results / "trajectories").mkdir()
-        (results / "trajectories" / "rlm_b25_s0.json").write_text("[]")
+    async def test_a_leftover_trajectory_or_network_is_never_overwritten(self):
+        for folder in ("trajectories", "networks"):
+            with self.subTest(folder):
+                results = self._results()
+                (results / folder).mkdir()
+                (results / folder / "rlm_b25_s0.json").write_text("[]")
 
-        await self._refused("trajectories/rlm_b25_s0.json exists", KEY, results)
+                await self._refused(f"{folder}/rlm_b25_s0.json exists", KEY, results)
+
+    async def test_a_run_records_the_calls_that_failed_for_good(self):
+        # The provider breaks after the first proposal: the run still ends and writes.
+        results = Path(self.get_temp_dir())
+        answers = [Response(r) for r in scripted_agent(SNIPPETS)]
+        refused = litellm.AuthenticationError("refused", "openrouter", "test")
+        with (
+            mock.patch.dict(os.environ, KEY),
+            mock.patch("litellm.acompletion", side_effect=[*answers, *[refused] * 9]),
+        ):
+            await run_rlm.main(
+                25, 3, "openrouter/test", 1.0, 30.0, results, hidden=1, proposals=2
+            )
+
+        result = json.loads((results / "rlm_h1_k2_b25_s3.json").read_text())
+        self.assertGreater(result["failed_calls"], 0)
 
     async def test_a_run_whose_language_model_never_answers_writes_nothing(self):
         results = Path(self.get_temp_dir())
@@ -225,9 +244,10 @@ class RunRlmTest(testing.TestCase):
             set(result),
             {"budget", "seed", "test_accuracy", "evaluate_seconds", "wall_seconds"}
             | {"prompt_tokens", "completion_tokens", "total_tokens", "cost", "model"}
-            | {"start_parameters", "parameters", "layer_widths"}
+            | {"start_parameters", "parameters", "layer_widths", "failed_calls"}
             | set(COUNTERS),
         )
+        self.assertEqual(result["failed_calls"], 0)
         self.assertEqual((result["budget"], result["seed"]), (25, 3))
         self.assertEqual(result["model"], "openrouter/test")
         self.assertEqual(result["evaluations_used"], 1)
@@ -288,7 +308,7 @@ class RunRlmTest(testing.TestCase):
         ):
             await run_rlm.main(25, 0, "openrouter/test", 1.0, 30.0, results, proposals=6)
 
-        optimizer, seed, hidden, proposals = task_run.call_args.args
+        optimizer, seed, hidden, proposals, _ = task_run.call_args.args
         self.assertEqual(optimizer.population_size, 1)
         self.assertEqual((seed, hidden, proposals), (0, run_rlm.task.HIDDEN, 6))
 
@@ -318,6 +338,12 @@ class RunRlmTest(testing.TestCase):
         self.assertAlmostEqual(first["cost"] + second["cost"], result["cost"])
         trajectories = json.loads(
             (results / "trajectories" / "rlm_h1_k2_b25_s3.json").read_text()
+        )
+        networks = json.loads(
+            (results / "networks" / "rlm_h1_k2_b25_s3.json").read_text()
+        )
+        self.assertEqual(
+            [run_rlm.task.network_size(n["weights"]) for n in networks], [(7, [1, 2])] * 2
         )
         self.assertEqual(len(trajectories), 2)
         for trajectory in trajectories:

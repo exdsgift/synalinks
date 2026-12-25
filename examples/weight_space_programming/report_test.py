@@ -529,12 +529,13 @@ class ReportTest(testing.TestCase):
         self.assertEqual(report.chance([0.7, 0.7, 0.8], [0.7] * 10), 0.0)
         self.assertAlmostEqual(report.chance([0.9], [0.9, 0.5]), 0.5, delta=0.01)
 
-    def _replication(self, accuracies, rate=0.05):
+    def _replication(self, accuracies, rate=0.05, failed_calls={}):
         results = Path(self.get_temp_dir())
         for seed, accuracy in enumerate(accuracies, 3):
             run = {"seed": seed, "test_accuracy": accuracy, "cost": 1.0}
             run |= {"total_tokens": 1, "wall_seconds": 1.0}
             run["proposals"] = [{"test_accuracy": accuracy}] * 6
+            run["failed_calls"] = failed_calls.get(seed, 0)
             (results / f"{report.REPLICATION}_s{seed}.json").write_text(json.dumps(run))
         solved = round(100 * rate)
         # The weaker of the two searches must not set the rate.
@@ -563,6 +564,13 @@ class ReportTest(testing.TestCase):
         # 1 - 0.95^5 - 5 * 0.05 * 0.95^4
         self.assertIn("solves 5.0% of 100 seeds", text)
         self.assertIn("as often in 2.3% of", text)
+
+    def test_the_replication_does_not_judge_a_run_whose_calls_failed(self):
+        text = self._replication([0.97, 0.97, 0.7, 0.7, 0.7], failed_calls={5: 2})
+
+        self.assertIn("**Not decidable**", text)
+        self.assertIn("calls failed for good in seed 5", text)
+        self.assertNotIn("**Met.**", text)
 
     def test_the_replication_needs_its_five_seeds(self):
         text = self._replication([0.97, 0.97])

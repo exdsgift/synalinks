@@ -206,12 +206,12 @@ baseline as there are LM runs, drawn at random, average at least as much as the 
 | 1 hidden unit, budget 25 | 0.656 | (1+1)-ES | 0.593 ± 0.049 | 0.509 to 0.633 | 0% | < 1% |
 | 1 hidden unit, budget 25 | 0.656 | (1+1)-ES that adds units | 0.655 ± 0.072 | 0.570 to 0.744 | 0% | 49% |
 | 1 hidden unit, budget 25 | 0.656 | Adding random units | 0.646 ± 0.081 | 0.548 to 0.749 | 0% | 40% |
-| budget 25, 6 proposals | 0.894 | Random search | 0.725 ± 0.094 | 0.611 to 0.856 | 0% | < 1% |
-| budget 25, 6 proposals | 0.894 | (1+1)-ES | 0.791 ± 0.106 | 0.650 to 0.942 | 6% | 5% |
+| budget 25, 6 proposals | 0.894 | Random search | 0.724 ± 0.094 | 0.610 to 0.856 | 0% | < 1% |
+| budget 25, 6 proposals | 0.894 | (1+1)-ES | 0.790 ± 0.107 | 0.646 to 0.943 | 6% | 4% |
 | budget 25, 6 proposals | 0.894 | (1+1)-ES, first step 0.3 | 0.826 ± 0.091 | 0.705 to 0.944 | 7% | 10% |
-| budget 25, 6 proposals | 0.894 | (1+1)-ES that adds units | 0.846 ± 0.089 | 0.719 to 0.946 | 8% | 19% |
-| budget 25, 6 proposals | 0.894 | Adding random units | 0.855 ± 0.082 | 0.724 to 0.937 | 3% | 23% |
-| 1 hidden unit, budget 25, 6 proposals | 0.897 | Random search | 0.575 ± 0.058 | 0.500 to 0.634 | 0% | < 1% |
+| budget 25, 6 proposals | 0.894 | (1+1)-ES that adds units | 0.844 ± 0.091 | 0.716 to 0.946 | 8% | 18% |
+| budget 25, 6 proposals | 0.894 | Adding random units | 0.854 ± 0.083 | 0.724 to 0.936 | 3% | 22% |
+| 1 hidden unit, budget 25, 6 proposals | 0.897 | Random search | 0.574 ± 0.059 | 0.500 to 0.634 | 0% | < 1% |
 | 1 hidden unit, budget 25, 6 proposals | 0.897 | (1+1)-ES | 0.624 ± 0.025 | 0.615 to 0.638 | 0% | < 1% |
 | 1 hidden unit, budget 25, 6 proposals | 0.897 | (1+1)-ES that adds units | 0.830 ± 0.085 | 0.717 to 0.935 | 3% | 9% |
 | 1 hidden unit, budget 25, 6 proposals | 0.897 | Adding random units | 0.852 ± 0.085 | 0.732 to 0.936 | 5% | 19% |

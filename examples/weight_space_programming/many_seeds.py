@@ -110,6 +110,20 @@ def search(strategy, parent, budget, rng, sigma, train):
     return best, sigma
 
 
+def keep(kept, child, rows):
+    """The `(weights, reward, rows measured)` that the optimizer keeps after a proposal.
+
+    It ranks by a lower confidence bound on the validation reward. It measures the kept
+    network on the validation rows twice per proposal: as the parent, before it compares,
+    and at the end of the epoch.
+    """
+    pool = [(*child, rows)]
+    if kept:
+        pool.insert(0, (*kept[:2], kept[2] + rows))
+    weights, reward, count = max(pool, key=lambda c: c[1] - 0.25 / math.sqrt(c[2]))
+    return weights, reward, count + rows
+
+
 def run(strategy, budget, seed, hidden=task.HIDDEN, proposals=1, data_seed=0):
     """The test accuracy after each proposal."""
     train, val, test = arrays(data_seed)
@@ -118,12 +132,7 @@ def run(strategy, budget, seed, hidden=task.HIDDEN, proposals=1, data_seed=0):
     kept, accuracies = None, []
     for _ in range(proposals):
         child, sigma = search(strategy, parent, budget, rng, sigma, train)
-        # The rule of the optimizer: the best lower confidence bound on the validation
-        # rows, where the kept network is measured again at every proposal.
-        pool = [(child, accuracy(child, val), len(val[1]))]
-        if kept:
-            pool.insert(0, (*kept[:2], kept[2] + len(val[1])))
-        kept = max(pool, key=lambda c: c[1] - 0.25 / math.sqrt(c[2]))
+        kept = keep(kept, (child, accuracy(child, val)), len(val[1]))
         parent = kept[0]
         accuracies.append(round(accuracy(parent, test), 3))
     return accuracies
@@ -142,11 +151,10 @@ def check(results):
             hidden,
             len(recorded.get("proposals", [None])),
         )
-        if abs(accuracies[-1] - recorded["test_accuracy"]) > 1e-3:
-            raise SystemExit(
-                f"{path.stem} is {accuracies[-1]} here, "
-                f"recorded as {recorded['test_accuracy']:.3f}."
-            )
+        runs = recorded.get("proposals", [recorded])
+        curve = [round(r["test_accuracy"], 3) for r in runs]
+        if accuracies != curve:
+            raise SystemExit(f"{path.stem} is {accuracies} here, recorded as {curve}.")
     return len(paths)
 
 

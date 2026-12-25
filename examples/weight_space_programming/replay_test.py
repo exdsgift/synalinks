@@ -15,12 +15,12 @@ from run_rlm_test import Response
 from synalinks.src import testing
 from synalinks.src.optimizers.weight_space_programmer_test import scripted_agent
 
-NAME = "rlm_h1_k2_b25_s3"
+NAME = "rlm_h1_k2_new_b25_s3"
 
 
 class ReplayTest(testing.TestCase):
     async def _recorded(self):
-        """The results of a run of two proposals, the first of which grows the start."""
+        """A run on new data, of two proposals: the first one grows the start."""
         results = Path(self.get_temp_dir())
         script = scripted_agent(["\n".join(GROW), *SNIPPETS])
         with (
@@ -28,15 +28,21 @@ class ReplayTest(testing.TestCase):
             mock.patch("litellm.acompletion", side_effect=[Response(r) for r in script]),
         ):
             await run_rlm.main(
-                25, 3, "openrouter/test", 1.0, 30.0, results, hidden=1, proposals=2
+                *(25, 3, "openrouter/test", 1.0, 30.0, results),
+                hidden=1,
+                proposals=2,
+                new_data=True,
             )
+        (results / "networks" / f"{NAME}.json").unlink()
         return results
 
     async def test_a_replay_saves_the_network_kept_after_each_proposal(self):
         results = await self._recorded()
 
-        await replay.main(NAME, results)
+        with mock.patch.object(task, "make_data", wraps=task.make_data) as make_data:
+            await replay.main(NAME, results)
 
+        make_data.assert_called_once_with(3)
         networks = json.loads((results / "networks" / f"{NAME}.json").read_text())
         recorded = json.loads((results / f"{NAME}.json").read_text())["proposals"]
         self.assertEqual(
@@ -55,7 +61,7 @@ class ReplayTest(testing.TestCase):
         with self.assertRaisesRegex(SystemExit, "Proposal 2"):
             await replay.main(NAME, results)
 
-        self.assertFalse((results / "networks").exists())
+        self.assertEqual(list((results / "networks").iterdir()), [])
 
     def test_a_replay_is_checked_beyond_the_network_it_keeps(self):
         # Proposal 5 of this run kept the network of proposal 4: only its turns tell a

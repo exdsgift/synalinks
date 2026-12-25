@@ -422,6 +422,12 @@ def replication_verdict(runs, many):
     if tuple(r["seed"] for r in group) != REPLICATION_SEEDS:
         needed = ", ".join(map(str, REPLICATION_SEEDS))
         return f"**Not decidable**: it needs the seeds {needed}, and has {len(group)}."
+    # The run of a provider that broke says nothing about the method.
+    if broken := [str(r["seed"]) for r in group if r["failed_calls"]]:
+        return (
+            f"**Not decidable**: language model calls failed for good in seed "
+            f"{', '.join(broken)}, to exclude and start again."
+        )
     solved = sum(round(r["test_accuracy"], 6) >= REPLICATION_SOLVED for r in group)
     rates = {
         key: np.mean([curve[-1] >= REPLICATION_SOLVED for curve in curves])

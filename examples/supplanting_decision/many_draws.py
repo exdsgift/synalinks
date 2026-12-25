@@ -13,7 +13,7 @@ trains on the N / 2 training rows:
 - `logistic`: logistic regression with an L2 penalty of 1 on standardized fields.
 
 It also scores, on all 569 rows, the networks that the agent wrote without seeing a row
-(budget 0), and a rule that needs no row and no language model: the mean of the ten
+(budget 0), and a rule that needs no label and no language model: the mean of the ten
 fields, each mapped to 0..1 by its documented range, is malignant above a cut.
 """
 
