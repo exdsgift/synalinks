@@ -1,3 +1,238 @@
+# Weight Space Programming Hackathon submission
+
+This fork is a submission to the
+[Synalinks Weight Space Programming Hackathon](https://github.com/SynaLinks/synalinks/issues/390).
+A language model (LM) writes the weights and the architecture of a small neural network
+by hand, with no gradient, inside a normal Synalinks `fit()`.
+
+![Test accuracy after each of 6 proposals: from 8 hidden units the LM climbs from 0.73 to 0.89 and backprop is at 0.97; from 1 hidden unit the LM grows the network and reaches 0.90, a search that adds random units reaches 0.85, while random search, the evolution strategy and backprop stay near 0.6](examples/weight_space_programming/results/proposals.png)
+
+*Two noisy rings to tell apart, 25 evaluations per proposal. The LM and backprop are means
+over 3 seeds, the searches over 300, and the thin lines are the LM runs. On the right, the
+start is too small for the task: only the LM and the dark grey search can add units.*
+
+**In short.** Accuracies are on held-out test rows, with `openai/gpt-5.5`: means over 3
+seeds for the LM, and over 300 for the baselines that cost nothing.
+- **The evaluations help.** On the rings, whose fields mean nothing, 25 evaluations take
+  the agent from chance level, 0.504, to 0.717, and 6 rounds of them to 0.894. Random
+  search with the same evaluations reaches 0.576 and 0.724: three of its seeds, drawn at
+  random, average as much as the LM less than 1% of the time.
+- **It grows a network that is too small.** From 1 hidden unit it added units in 3 of 3
+  seeds and reached 0.897, where the searches that keep the architecture stay near 0.6. A
+  [replication on new data](examples/weight_space_programming/README.md#replication-of-the-growth-on-new-data),
+  with its criterion committed first, passed 0.95 in 5 runs of 5. The best search that can
+  add units does so in 6% of its seeds.
+- **The network can be read.** The nine runs of 6 proposals that pass 0.95, five of them in
+  the replication, all draw a polygon around the inner ring,
+  with one side per ReLU unit, so growing the network adds sides (figure below).
+- **A network can replace a `Decision`.** On a medical dataset, a network written from the
+  descriptions of the fields and 64 labelled rows scores 0.905, and one written without
+  scoring any candidate 0.922, against 0.945 for one run of the `Decision`. A prediction then
+  costs nothing and takes milliseconds, not $0.014 and 7.5 s.
+- **Synalinks gained four fixes** found along the way, all merged upstream.
+
+![The border that three networks of one run draw between the rings: a square with 4 hidden units, an octagon with 8, a 32-sided polygon close to a circle with 32](examples/weight_space_programming/results/polygons.png)
+
+*One run that starts from 1 hidden unit. The LM wrote every weight of these networks.*
+
+**What it does not show.**
+- **It does not replace backprop where there are gradients.** On the rings, backprop
+  reaches 0.970 from 8 hidden units, and 0.935 from 3, chosen by hand. The best that any
+  classifier can expect there is 0.977.
+- **It is not clearly better than a simple search that climbs.** From 8 hidden units a
+  (1+1)-ES is ahead with 10 evaluations (0.596 against 0.523). With 25 it averages 0.659:
+  three of its seeds, drawn at random, average as much as the LM (0.717) 11% of the time.
+- **Growing alone does not need an LM.** A search that adds random units goes from 1 hidden
+  unit to 0.852, and three of its seeds do as well as the first three LM runs 19% of the
+  time. What the LM probably adds is a guess about the shape: in all five runs of the
+  replication, its reasoning names circles, among other shapes, in the first proposal. Rings
+  are a textbook shape, so this says little about a border that is not one.
+- **With labels, it has no clear lead over logistic regression.** On the same rows of the
+  medical dataset, the agent scores 0.807 with 16 labels, 0.905 with 64 and 0.933 with 256,
+  and logistic regression 0.778, 0.920 and 0.935. Over 300 draws of 16 rows, logistic
+  regression averages 0.858.
+- **The medical result may be partly recall.** The dataset is public, and 4 of the 12 LM
+  runs on it name it or write down its class means.
+
+The case for this method is narrow: a network that has to be readable, or fields whose
+meaning is known and no labels to train on.
+
+## The approach
+
+- [`NeuralNetwork`](synalinks/src/modules/neural_networks/neural_network.py) is a module
+  that holds a Keras network as a trainable variable. Its architecture is checked against
+  a fixed list of layers and a parameter limit before Keras ever sees it. Its inputs are
+  numeric fields: a text task such as GSM8K would first need an adapter from text to
+  features, one of the open problems of issue #390.
+- [`WeightSpaceProgrammer`](synalinks/src/optimizers/weight_space_programmer.py) is an
+  optimizer that hands that variable to a `RecursiveLanguageModelAgent`. In a sandbox,
+  the agent proposes whole networks, scores some of them with a limited budget of
+  evaluations, and submits one. It never sees the training data.
+
+The [design](docs/designs/weight_space_programming.md) gives the reasons, and
+[eight departures from issue #390](docs/designs/weight_space_programming.md#deviations-from-issue-390).
+The two that matter most:
+- **Layers come from an allowlist**, where the issue wants no restriction. The agent's
+  configs are rebuilt on the host, Keras safe mode refuses only bytecode lambdas, and
+  other layers have open advisories.
+- **Keras is an optional extra**, `synalinks[neural]`, where the issue wants a hard
+  dependency. Users who never build a network keep their install and their backend.
+
+## Results
+
+**[The rings experiment](examples/weight_space_programming/README.md)** asks whether the
+evaluations help, and whether several proposals in a row can grow a network. Test
+accuracy from the two starts, over 3 seeds for the LM and backprop and 300 for the searches:
+
+| Condition | 8 hidden units | 1 hidden unit |
+| --- | --- | --- |
+| LM, no evaluation | 0.504 ± 0.006 | not run |
+| LM, 25 evaluations | 0.717 ± 0.043 | 0.656 ± 0.054 |
+| **LM, 6 proposals of 25** | **0.894 ± 0.148** | **0.897 ± 0.137** |
+| Random search, 25 evaluations | 0.576 ± 0.052 | 0.535 ± 0.045 |
+| Random search, 6 proposals of 25 | 0.724 ± 0.094 | 0.574 ± 0.059 |
+| (1+1)-ES, 25 evaluations | 0.659 ± 0.078 | 0.593 ± 0.049 |
+| (1+1)-ES, 6 proposals of 25 | 0.790 ± 0.107 | 0.624 ± 0.025 |
+| Adding random units, 25 evaluations | not run | 0.646 ± 0.081 |
+| Adding random units, 6 proposals of 25 | 0.854 ± 0.083 | 0.852 ± 0.085 |
+| Backprop, same architecture | 0.970 ± 0.002 | 0.617 ± 0.002 |
+
+Each of these four criteria was committed before the LM runs it judges, and compares with
+3 seeds of random search, committed with them. Three are **met**: the evaluations beat no evaluation (+0.213) and random search (+0.180), 6 proposals beat one
+(+0.170), and 6 proposals grow the small start past backprop on that start (+0.280). One
+is **not met**: growing it within a single proposal. Two of the 6 runs with 6 proposals
+stalled, at 0.724 and 0.739.
+
+The replication, 5 more runs from 1 hidden unit with 6 proposals, each on its own draw of
+the rings, has a criterion of its own, and is **met**: 5 runs reach 0.95, where 2 were
+needed. They average 0.972 ± 0.006, against 0.865 ± 0.074 for adding random units over
+1,000 draws.
+
+**[The `Decision` experiment](examples/supplanting_decision/README.md)** asks whether a
+network can do the job of an LM call. The dataset is Breast Cancer Wisconsin (Diagnostic),
+10 measurements per row. Test accuracy on 200 rows, with N labelled rows:
+
+| Condition | N = 16 | N = 64 | N = 256 |
+| --- | --- | --- | --- |
+| `Decision`, one LM call per row, no labels (1 run) | 0.945 | 0.945 | 0.945 |
+| LM, no evaluation | not run | 0.922 ± 0.003 | not run |
+| LM, 25 evaluations | 0.807 ± 0.158 | 0.905 ± 0.018 | 0.933 ± 0.010 |
+| Backprop, raw inputs | 0.722 ± 0.138 | 0.887 ± 0.029 | 0.913 ± 0.028 |
+| Backprop, scaled inputs (extra) | 0.730 ± 0.130 | 0.915 ± 0.015 | 0.940 ± 0.013 |
+| Logistic regression, same rows (extra) | 0.778 ± 0.142 | 0.920 ± 0.035 | 0.935 ± 0.013 |
+| Logistic regression, 300 draws (extra) | 0.858 ± 0.081 | 0.920 ± 0.022 | 0.938 ± 0.011 |
+
+- **Its criterion is met as registered**, against backprop on the raw inputs: +0.085 at
+  N = 16, +0.018 at N = 64, and at most 0.05 below the `Decision`. Scaled inputs, a
+  stronger baseline added after the runs, would fail it at N = 64 by 0.010, and logistic
+  regression by 0.015.
+- **The three draws at N = 16 are hard on average.** Over 300 draws every baseline gains
+  0.08 to 0.11, so the lead there does not show a domain prior.
+- **The runs without evaluations saw no row**, only the score of the random starting network
+  on 32 of them.
+- **The descriptions of the fields do the work**, not the evaluations, and part of it is
+  recall: 4 of the 12 runs name this public dataset or write down its class means.
+- **One run is excluded.** The agent loaded the dataset from scikit-learn, which the
+  sandbox could import. It was redone without that package, and its cost still counts.
+
+## Try it without a language model
+
+The sandbox needs Linux with FUSE, and on an Intel Mac `uv sync` fails because `pylance`,
+a dependency of Synalinks, has no wheel for it. The simplest path is a container, from the
+repository root. The install takes about 6 minutes:
+
+```bash
+docker run --rm -it --privileged -v "$PWD":/work -w /work -v wsp-venv:/opt/venv -e UV_PROJECT_ENVIRONMENT=/opt/venv python:3.13 bash -c 'apt-get update && apt-get install -y fuse3 && pip install uv && uv sync --extra neural && export PATH=/opt/venv/bin:$PATH && exec bash'
+```
+
+In the container, these check the code and the committed results, with no key:
+
+```bash
+pytest synalinks/src/modules/neural_networks/ synalinks/src/optimizers/weight_space_programmer_test.py  # about 7 min
+cd examples/weight_space_programming && pytest && python report.py  # about 12 min
+python replay.py rlm_h1_k6_b25_s0  # about 2 min
+```
+
+`report.py` rebuilds `results/summary.md` and the figures from the committed results, and
+`git status` on the host then shows no change. `many_seeds.py` there, and `many_draws.py`
+in `examples/supplanting_decision`, run the free baselines on hundreds of seeds again. `replay.py` runs the LM run of the figure
+above again, with the recorded messages of the agent in place of the language model, and
+checks every proposal against the record. On Linux or Apple silicon, `uv sync --extra neural`
+and `uv run` also work on the host. The `Rerun` section of each example README gives
+every other command, the language model runs included.
+
+## Related work
+
+The idea comes from [the post that introduced weight space
+programming](https://rikiyat.github.io/blog/weight-space-programming/). The papers read for
+this work, most of them preprints of the last weeks, point the same way as the results
+above:
+- **Feedback helps, moderately.** Up to ten evaluations raise the mean test score on 64 and
+  60 of 74 biomedical tasks, for two models ([BioWSP](https://arxiv.org/abs/2612.10537)).
+- **Simple baselines are strong.** With 1,401 evaluations of a 25-parameter network, 7, 2
+  and 9 of 11 numerical methods end ahead of the LM on the three targets, though the LM
+  leads most of them early ([2612.22787](https://arxiv.org/abs/2612.22787)). On X-rays, the
+  networks of the LM's best setup beat 100 matched random searches, but a fixed bank of
+  filters, with a rule chosen on labelled images, scores 0.893 AUROC against their 0.847
+  and 0.859 ([2612.08165](https://arxiv.org/abs/2612.08165)).
+- **The LM itself stays ahead of the network it writes**: +0.043 AUC, on 9 of 9 tables of
+  data recorded after its training cutoff. The same paper finds +0.046 from the meaning of the fields
+  ([2612.26234](https://arxiv.org/abs/2612.26234)).
+- **Public datasets are remembered.** GPT-3.5 completes the header of the medical dataset
+  used here without an error ([AutoElicit](https://arxiv.org/abs/2411.17284)).
+- **Growing from a small network is an old idea** in evolutionary search
+  ([NEAT](https://nn.cs.utexas.edu/downloads/papers/stanley.ec02.pdf)) and in training
+  ([Net2Net](https://arxiv.org/abs/1511.05641)).
+
+In the works read, we did not find growth from a start that is too small tested against a
+search without an LM, nor the method inside a general machine learning framework, as a
+trainable variable of a normal `fit()`.
+
+## How language models were used
+
+- **In the experiments:** `openai/gpt-5.5` for every reported run, through litellm, and
+  the same model for the `Decision`. The five runs of the replication reach it through
+  OpenRouter, the others at OpenAI. The rules speak of open-weights models: the organizer
+  confirmed on Discord, on 7 December 2026, that closed models may be used too. One pilot
+  run on `openrouter/anthropic/claude-haiku-5.5` measured the cost.
+- **Spend:** $25.59 of LM calls, under the cap of €30 ($32.40) set for this work, which
+  both experiments check before each LM run. The two `results/` folders record $23.69,
+  and the pilot, the development runs and the first full set of the rings cost $1.90.
+- **During development:** the author worked with Claude Code. Claude Opus 5.5 drafted the
+  design, split it into tickets, reviewed every change and ran the experiments, and Claude
+  Sonnet 5.5 and Claude Opus 5.5 sessions implemented the tickets. Claude Opus 5.6 audited
+  the result, fixed what it found, and added the scaled baseline, the replay and the
+  baselines on hundreds of seeds. The author made the decisions. Commits carry a
+  `Co-Authored-By` trailer.
+
+## Prior work and what this adds
+
+Synalinks itself is the prior open-source building block. The branch
+`feat/neural-network` adds:
+- the module, the optimizer, their tests and their documentation pages, with the optional
+  `neural` extra;
+- the two experiments, with their data, results and READMEs;
+- the design ([exdsgift/synalinks#1](https://github.com/exdsgift/synalinks/pull/1)) and
+  operational metrics that count the optimizer's language models
+  ([exdsgift/synalinks#2](https://github.com/exdsgift/synalinks/pull/2)), which upstream
+  now counts too, in its own version;
+- a fix to `Optimizer.measure`, which lost the tokens and the cost that the first training
+  step had spent. It is in this branch only, for now.
+
+Four other fixes to upstream code were opened from upstream `main` with a failing test and
+merged there:
+- [SynaLinks/synalinks#496](https://github.com/SynaLinks/synalinks/pull/496): a custom
+  `build` receives a single data model, not a one-element list;
+- [SynaLinks/synalinks#499](https://github.com/SynaLinks/synalinks/pull/499):
+  `Module.get_build_config` keeps the input schema, so a saved `NeuralNetwork` loads with
+  the schema it was built with;
+- [SynaLinks/synalinks#500](https://github.com/SynaLinks/synalinks/pull/500): OMEGA masks
+  only the top level of a variable, so nested records such as a network's weights survive;
+- [SynaLinks/synalinks#501](https://github.com/SynaLinks/synalinks/pull/501): a
+  `MirageSandbox` no longer moves the host process's working directory to `/`.
+
+---
+
 <div align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="img/synalinks-dark.svg">

@@ -13,3 +13,6 @@ from synalinks.src.optimizers.evolutionary_optimizer import (
 from synalinks.src.optimizers.greedy_optimizer import GreedyOptimizer as GreedyOptimizer
 from synalinks.src.optimizers.omega import OMEGA as OMEGA
 from synalinks.src.optimizers.random_few_shot import RandomFewShot as RandomFewShot
+from synalinks.src.optimizers.weight_space_programmer import (
+    WeightSpaceProgrammer as WeightSpaceProgrammer,
+)

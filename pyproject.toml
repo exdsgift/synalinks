@@ -77,6 +77,13 @@ synalinks = "synalinks.cli.main:cli"
 codex = [
     "openai-codex-cli-bin>=0.162.0",
 ]
+# Keras does not declare jax or scipy, although its NumPy backend imports both.
+# jaxlib has no current wheel for Intel macOS, so jax is skipped there.
+neural = [
+    "keras>=3.16.0,<4",
+    "jax; platform_system != 'Darwin' or platform_machine != 'x86_64'",
+    "scipy",
+]
 # Relate by Neo4j as the graph store: KnowledgeBase(graph_uri="relate://...").
 # Relate has no graph algorithms: PageRank and communities come from networkx.
 relate = [
@@ -188,6 +195,10 @@ dev = [
     "zensical>=0.0.46",
     # Only to check the sandbox against E2B's own SDK (e2b_compatibility_test).
     "e2b-code-interpreter>=2.10.0",
+    # Same as the `neural` extra, so CI runs the NeuralNetwork tests.
+    "keras>=3.16.0,<4",
+    "jax; platform_system != 'Darwin' or platform_machine != 'x86_64'",
+    "scipy",
     # The optional Relate graph store, so its adapter tests always run.
     "relate-db>=1.0.2",
     "networkx>=3.0",

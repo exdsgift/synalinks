@@ -1,0 +1,20 @@
+{
+  "budget": 0,
+  "n": 64,
+  "seed": 1,
+  "test_accuracy": 0.92,
+  "test_balanced_accuracy": 0.9039999999999999,
+  "seconds_per_prediction": 0.0019792995650232113,
+  "agent_turns": 2,
+  "code_executions": 2,
+  "evaluations_used": 0,
+  "rejected_candidates": 0,
+  "failed_proposals": 0,
+  "evaluate_seconds": [],
+  "wall_seconds": 102.05616993200056,
+  "prompt_tokens": 6728,
+  "completion_tokens": 3833,
+  "total_tokens": 10561,
+  "cost": 0.126742,
+  "model": "openai/gpt-5.5"
+}

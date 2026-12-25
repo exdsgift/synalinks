@@ -3,10 +3,12 @@
 import asyncio
 import importlib.util
 import inspect
+import os
 import shutil
 import sys
 import tempfile
 import types
+from unittest import mock
 
 import numpy as np
 
@@ -256,6 +258,10 @@ class ResolveErrorTest(testing.TestCase):
 
     def setUp(self):
         super().setUp()
+        # A backend another test chose (`NeuralNetwork` sets numpy) would let Keras
+        # import again; without one it falls back to TensorFlow, which is absent.
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop("KERAS_BACKEND", None)
         self._saved = {
             name: sys.modules.pop(name)
             for name in list(sys.modules)
